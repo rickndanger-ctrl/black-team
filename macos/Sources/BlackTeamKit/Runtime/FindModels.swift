@@ -45,8 +45,28 @@ public func companionsFor(_ file: String) -> Companions {
     let directory = (file as NSString).deletingLastPathComponent
     let own = (file as NSString).lastPathComponent
     let names = ((try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? []).filter { isGGUF($0) && $0 != own }
+    // Compare the identifying prefix before quantization, sizes and helper markers.
+    // A generic helper filename is ambiguous in a shared directory and is ignored.
+    func family(_ name: String) -> [String] {
+        let stem = label(name).lowercased()
+        let words = stem.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+        return Array(words.prefix { word in
+            !["mmproj", "mtp", "draft", "f16", "f32", "bf16"].contains(word)
+                && word.range(of: #"^(?:i?q\d|\d+b$|\d{5}$)"#, options: .regularExpression) == nil
+        })
+    }
+    let modelFamily = family(own)
+    func sizeToken(_ name: String) -> String? {
+        label(name).lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+            .map(String.init).first { $0.range(of: #"^\d+b$"#, options: .regularExpression) != nil }
+    }
     func pick(_ pattern: String) -> String {
-        let found = names.filter { $0.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil }.sorted { Array($0.utf16).lexicographicallyPrecedes(Array($1.utf16)) }
+        let found = names.filter {
+            let candidate = family($0)
+            if let modelSize = sizeToken(own), let candidateSize = sizeToken($0), modelSize != candidateSize { return false }
+            return !modelFamily.isEmpty && !candidate.isEmpty && candidate == modelFamily
+                && $0.range(of: pattern, options: [.regularExpression, .caseInsensitive]) != nil
+        }.sorted { Array($0.utf16).lexicographicallyPrecedes(Array($1.utf16)) }
         return found.first.map { directory + "/" + $0 } ?? ""
     }
     return Companions(mmproj: pick(#"(^|[-_.])mmproj([-_.]|$)"#), draft: pick(#"(^|[-_.])(mtp|draft)([-_.]|$)"#))

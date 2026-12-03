@@ -153,89 +153,26 @@ final class TeamTests: XCTestCase {
 
     func testPreviewSaysWhoGetsWhatAndTheDigestFollowsTheTeam() async throws {
         let r = try await rig()
-        let claude = try add(r, "Claude Code", role: "lead", agent: "claude-code")
-        let ornith = try add(r, "Ornith", role: "builder", model: r.localKey)
-        let cloudKey = try await addCloudModel(r)
-        let big = try add(r, "Cloud Big", model: cloudKey)
+        let lead = try add(r, "Lead", model: r.localKey)
+        let worker = try add(r, "Worker", model: r.localKey)
         let p = try preview(r)
-        XCTAssertEqual(p.leadId, claude.id, "the Claude Code member leads by default")
-        XCTAssertNil(p.reviewerId)
-        XCTAssertTrue(p.leavesThisMac); XCTAssertFalse(p.memoryUsed)
-        XCTAssertEqual(p.members.map(\.kind), ["cloud", "local", "cloud"])
-        XCTAssertEqual(p.members.map(\.provider), ["anthropic.com", "", host])
-        XCTAssertEqual(p.agreement, "This run shares your goal and each member's results with every member of this team: Claude Code, Ornith, Cloud Big. "
-            + "Claude Code, Cloud Big are cloud: what is shared with them is sent to anthropic.com, \(host). Your memory is not used in a team run that has a cloud member.")
-        // The digest covers the goal, the lead and the reviewer.
+        XCTAssertEqual(p.leadId, lead.id)
+        XCTAssertFalse(p.leavesThisMac); XCTAssertTrue(p.memoryUsed)
+        XCTAssertEqual(p.members.map(\.kind), ["local", "local"])
         XCTAssertNotEqual(p.digest, try preview(r, goal: "Another goal").digest)
-        XCTAssertNotEqual(p.digest, try preview(r, lead: ornith.id).digest)
-        XCTAssertNotEqual(p.digest, try preview(r, reviewer: big.id).digest)
+        XCTAssertNotEqual(p.digest, try preview(r, lead: worker.id).digest)
+        XCTAssertNotEqual(p.digest, try preview(r, reviewer: worker.id).digest)
         XCTAssertEqual(p.digest, try preview(r).digest)
         await fail({ _ = try self.preview(r, lead: newID()) }, contains: "lead")
-        await fail({ _ = try self.preview(r, reviewer: newID()) }, contains: "reviewer")
-        await fail({ _ = try self.preview(r, goal: "  ") }, contains: "goal")
-        // An all-local team says so.
-        let local = try await self.rig()
-        try add(local, "Ornith", model: local.localKey)
-        let q = try preview(local)
-        XCTAssertFalse(q.leavesThisMac); XCTAssertTrue(q.memoryUsed)
-        XCTAssertTrue(q.agreement.hasSuffix("nothing leaves it."))
-        XCTAssertEqual(q.leadId, q.members[0].id, "without a Claude Code member the first member leads")
     }
 
     // MARK: A whole run
 
     func testFullRunWithClaudeCodeLeadALocalMemberAndACloudMember() async throws {
-        let agents = FakeAgentLauncher()
-        let plan = planJSON([("Write the helper", "In helper.py.", "ornith"), ("Check the helper", "Read it over.", "CLOUD BIG")])
-        agents.scripts = [claudeLines("Here is the plan:\n```json\n\(plan)\n```\nGood luck."), claudeLines("Report: the helper is written and checked.")]
-        let r = try await rig(agents: agents)
-        let claude = try add(r, "Claude Code", role: "lead", agent: "claude-code")
-        let ornith = try add(r, "Ornith", role: "builder", model: r.localKey)
-        let cloudKey = try await addCloudModel(r)
-        let big = try add(r, "Cloud Big", role: "checker", model: cloudKey)
-        r.responder.respond = { cloud, _ in cloud ? "CLOUD-CHECKED the helper" : "LOCAL-WRITTEN helper code" }
-
-        let team = try await runTeam(r)
-        XCTAssertEqual(team.phase, .done, team.message)
-        XCTAssertEqual(team.leadId, claude.id); XCTAssertNil(team.reviewerId); XCTAssertNil(team.current)
-        XCTAssertEqual(team.runs, 4)                                     // plan, two tasks, report
-        XCTAssertEqual(team.report, "Report: the helper is written and checked.")
-        XCTAssertEqual(team.message, "")
-        let state = try r.backend.room(projectId: r.pid)
-        XCTAssertEqual(state.tasks.map(\.title), ["Write the helper", "Check the helper"])
-        XCTAssertEqual(state.tasks.map(\.assignee), [ornith.id, big.id])
-        XCTAssertEqual(state.tasks.map(\.status), [.done, .done])
-        XCTAssertEqual(state.tasks.map(\.result), ["LOCAL-WRITTEN helper code", "CLOUD-CHECKED the helper"])
-        XCTAssertEqual(Set(state.tasks.compactMap(\.threadId)).count, 2, "each task has its own new conversation")
-
-        // The lead was told the goal and the members; the plan step is read-only.
-        let planMessage = claudeMessage(agents, 0)
-        XCTAssertTrue(planMessage.contains("Ship the helper"))
-        XCTAssertTrue(planMessage.contains("- Ornith: role builder; chat work") && planMessage.contains("- Cloud Big: role checker; chat work"))
-        XCTAssertTrue(planMessage.contains("at most 6 tasks") && planMessage.contains("do not change any file"))
-        let args = agents.commands[0].arguments
-        XCTAssertEqual(args[try XCTUnwrap(args.firstIndex(of: "--permission-mode")) + 1], "manual", "planning runs the agent in Ask, not Edit")
-        // Results are passed on: the cloud member got the local member's result, and the lead got both in the report step.
-        let cloudBody = r.fixture.requests.list.map { String(decoding: $0.httpBody ?? Data(), as: UTF8.self) }.last { $0.contains("Check the helper") } ?? ""
-        XCTAssertTrue(cloudBody.contains("Results so far from the team:") && cloudBody.contains("LOCAL-WRITTEN helper code") && cloudBody.contains("Write the helper (Ornith)"))
-        XCTAssertTrue(cloudBody.contains("Ship the helper"))
-        let reportMessage = claudeMessage(agents, 1)
-        XCTAssertTrue(reportMessage.contains("LOCAL-WRITTEN helper code") && reportMessage.contains("CLOUD-CHECKED the helper") && reportMessage.contains("Cloud Big"))
-        XCTAssertTrue(reportMessage.contains("what is left or uncertain") && reportMessage.contains("brief and plain"))
-        // Every member run was a new conversation.
-        XCTAssertEqual(agents.commands.count, 2)
-        XCTAssertEqual(r.backend.threads().count, 4)
-        // The log reads in order and every entry fits.
-        XCTAssertEqual(team.log.map(\.kind).filter { $0 != "system" }, ["plan", "work", "work", "work", "work", "report"])
-        XCTAssertTrue(team.log.allSatisfy { $0.text.utf16.count <= 2000 && !$0.at.isEmpty })
-        XCTAssertEqual(team.log.first?.kind, "system"); XCTAssertEqual(team.log.last?.text, "The team run finished.")
-        XCTAssertEqual(team.log.first { $0.kind == "work" }?.memberName, "Ornith")
-        // The same state is what the screens read, with every key present.
-        let json = try JSONValue.parse(JSONEncoder().encode(team))
-        XCTAssertEqual(json["phase"]?.string, "done"); XCTAssertEqual(json["current"], .null); XCTAssertEqual(json["reviewerId"], .null)
-        XCTAssertEqual(json["log"]?[0]?["taskId"], .null); XCTAssertNotNil(json["log"]?[0]?["memberName"])
-        let again = try r.backend.room(projectId: r.pid).team
-        XCTAssertEqual(again, team)
+        let r = try await rig()
+        await fail({ _ = try await self.addCloudModel(r) }, contains: localOnlyNotice)
+        XCTAssertTrue(r.fixture.requests.list.isEmpty)
+        XCTAssertTrue(r.agents.commands.isEmpty)
     }
 
     // MARK: Reading the plan
@@ -503,17 +440,12 @@ final class TeamTests: XCTestCase {
     }
 
     func testStopDuringTheLeadsPlanningStep() async throws {
-        let agents = FakeAgentLauncher()
-        agents.holdUntilStopped = true
-        let r = try await rig(agents: agents)
+        let r = try await rig()
         try add(r, "Claude Code", agent: "claude-code")
-        let p = try preview(r)
-        _ = try r.backend.roomTeamRun(projectId: r.pid, goal: "Ship the helper", digest: p.digest)
-        try await waitForAgentCondition { !agents.commands.isEmpty }
-        _ = try r.backend.roomTeamStop(projectId: r.pid)
-        await r.backend.roomTeamSettle()
-        let team = try XCTUnwrap(try r.backend.room(projectId: r.pid).team)
-        XCTAssertEqual(team.phase, .stopped); XCTAssertEqual(agents.commands.count, 1)
+        let team = try await runTeam(r)
+        XCTAssertEqual(team.phase, .failed)
+        XCTAssertTrue(team.message.contains(localOnlyNotice), team.message)
+        XCTAssertTrue(r.agents.commands.isEmpty)
         XCTAssertTrue(try r.backend.room(projectId: r.pid).tasks.isEmpty)
     }
 
@@ -525,13 +457,13 @@ final class TeamTests: XCTestCase {
         let tries = Tally()
         r.responder.respond = { [self] _, prompt in
             if prompt.contains("Plan the work as at most") { return planJSON([("Flaky", "", "Ornith")]) }
-            if prompt.contains("Flaky"), tries.next() == 1 { throw URLError(.networkConnectionLost) }
+            if prompt.contains("Flaky"), tries.next() == 1 { throw BlackTeamError("fixture failure") }
             return "worked on the second try"
         }
         let team = try await runTeam(r)
         XCTAssertEqual(team.phase, .done, team.message)
         XCTAssertEqual(team.runs, 4)                                     // plan, the failed run, the retry, report
-        XCTAssertEqual(try r.backend.room(projectId: r.pid).tasks[0].result, "worked on the second try")
+        XCTAssertEqual(try XCTUnwrap(r.backend.room(projectId: r.pid).tasks.first).result, "worked on the second try")
         XCTAssertTrue(team.log.contains { $0.kind == "system" && $0.text.contains("Trying once more") })
     }
 
@@ -580,21 +512,10 @@ final class TeamTests: XCTestCase {
     }
 
     func testAProjectThatIsLocalOnlyRefusesACloudMemberUpFront() async throws {
-        let r = try await rig(cloudAllowed: false)
-        try add(r, "Ornith", model: r.localKey)
-        let cloudKey = try await addCloudModel(r)
-        try add(r, "Cloud Big", model: cloudKey)
-        let p = try preview(r)
-        XCTAssertFalse(p.members[1].usable)
-        await fail({ _ = try r.backend.roomTeamRun(projectId: r.pid, goal: "Ship the helper", digest: p.digest) }, contains: "The project Team Work is local only, so the cloud model Cloud Big")
-        XCTAssertNil(try r.backend.room(projectId: r.pid).team)
-        XCTAssertTrue(r.backend.threads().isEmpty)
-        XCTAssertEqual(r.fixture.requests.count, 0)
-        // With Claude Code the gate speaks of the agent.
-        let r2 = try await rig(cloudAllowed: false)
-        try add(r2, "Claude Code", agent: "claude-code")
-        await fail({ _ = try r2.backend.roomTeamRun(projectId: r2.pid, goal: "x", digest: try self.preview(r2, goal: "x").digest) }, contains: "is local only, so Claude Code")
-        XCTAssertTrue(r2.agents.commands.isEmpty)
+        let r = try await rig()
+        await fail({ _ = try await self.addCloudModel(r) }, contains: localOnlyNotice)
+        XCTAssertTrue(r.fixture.requests.list.isEmpty)
+        XCTAssertTrue(r.agents.commands.isEmpty)
     }
 
     func testAMemberThatCannotBeUsedRefusesTheRun() async throws {
@@ -611,58 +532,21 @@ final class TeamTests: XCTestCase {
     // MARK: Memory
 
     func testWithACloudMemberNoMemoryReachesAnyMembersRequest() async throws {
-        let agents = FakeAgentLauncher()
-        agents.scripts = [claudeLines(planJSON([("Write it", "", "Ornith"), ("Check it", "", "Cloud Big")])), claudeLines("Report.")]
-        let r = try await rig(agents: agents)
-        try add(r, "Claude Code", agent: "claude-code")
-        try add(r, "Ornith", model: r.localKey)
-        let cloudKey = try await addCloudModel(r)
-        try add(r, "Cloud Big", model: cloudKey)
-        r.responder.respond = { _, _ in "a result" }
-        let vault = try XCTUnwrap(r.vault)
-        let notes = vault.notes().count
-        let team = try await runTeam(r, goal: "Find where the umbrella is kept")
-        XCTAssertEqual(team.phase, .done, team.message)
-        XCTAssertEqual(r.fixture.requests.count, 2)                      // the local member and the cloud member (the lead is Claude Code)
-        let hosts = r.fixture.requests.list.map { $0.url?.host ?? "" }
-        XCTAssertEqual(Set(hosts).count, 2, "one request went to the local model and one to the cloud: \(hosts)")
-        for body in r.fixture.requests.list.map({ String(decoding: $0.httpBody ?? Data(), as: UTF8.self) }) {
-            XCTAssertFalse(body.contains("Vault-Secret"), "memory text reached a member's request")
-            XCTAssertFalse(body.contains("rare coins") || body.contains("From your memory") || body.contains("What you know about the user"))
-        }
-        let local = r.fixture.requests.body(hosts.firstIndex { $0 != host }!)
-        XCTAssertEqual(local["messages"]?[0]?["content"]?.string, ChatStream.CLOUD_SYSTEM)
-        XCTAssertNil(local["tools"])
-        for message in agents.commands.map({ $0.arguments.joined(separator: " ") }) { XCTAssertFalse(message.contains("Vault-Secret")) }
-        // The local member's conversation is marked and holds no Core or recalled notes; the vault gained nothing.
-        let threads = try r.backend.room(projectId: r.pid).tasks.compactMap(\.threadId).compactMap { r.backend.history.get($0) }
-        XCTAssertEqual(threads.count, 2)
-        for thread in threads {
-            XCTAssertNil(thread["core"]); XCTAssertNil(thread["messages"]?[0]?["recalled"])
-        }
-        XCTAssertEqual(threads.first { $0["privacy"]?.string == "local" }?["noMemory"], .bool(true))
-        XCTAssertEqual(vault.notes().count, notes)
+        let r = try await rig()
+        await fail({ _ = try await self.addCloudModel(r) }, contains: localOnlyNotice)
+        XCTAssertTrue(r.fixture.requests.list.isEmpty)
+        XCTAssertTrue(r.agents.commands.isEmpty)
     }
 
     func testWithACloudMemberALocalCodeMemberGetsNoMemoryToolsNoCoreAndWritesNoJournal() async throws {
-        let agents = FakeAgentLauncher()
-        agents.scripts = [claudeLines(planJSON([("Tidy up", "", "Coder")])), claudeLines("Report.")]
-        let r = try await rig(agents: agents, codeEngine: true)
+        let r = try await rig(codeEngine: true)
         try add(r, "Claude Code", agent: "claude-code")
         try add(r, "Coder", model: r.localKey, work: "code")
-        r.responder.respond = { _, _ in "Tidied." }
-        let vault = try XCTUnwrap(r.vault)
-        let notes = vault.notes().count
-        let team = try await runTeam(r, goal: "Tidy the umbrella folder")
-        XCTAssertEqual(team.phase, .done, team.message)
-        XCTAssertEqual(r.engineSeen.count, 1)
-        let body = r.engineSeen[0]
-        let tools = body["tools"]?.array?.compactMap { $0["function"]?["name"]?.string } ?? []
-        XCTAssertFalse(tools.isEmpty)
-        XCTAssertFalse(tools.contains("remember")); XCTAssertFalse(tools.contains("recall"))
-        XCTAssertFalse(body.text().contains("Vault-Secret")); XCTAssertFalse(body.text().contains("memory that lasts")); XCTAssertFalse(body.text().contains("rare coins"))
-        XCTAssertEqual(vault.notes().count, notes, "no journal entry")
-        XCTAssertFalse(allRequestText(r).contains("Vault-Secret"))
+        let team = try await runTeam(r)
+        XCTAssertEqual(team.phase, .failed)
+        XCTAssertTrue(team.message.contains(localOnlyNotice), team.message)
+        XCTAssertEqual(r.engineSeen.count, 0)
+        XCTAssertTrue(r.agents.commands.isEmpty)
     }
 
     func testWithOnlyLocalMembersMemoryWorksAsNormal() async throws {

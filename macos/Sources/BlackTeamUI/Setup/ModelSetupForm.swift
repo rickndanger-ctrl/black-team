@@ -13,7 +13,6 @@ private let providers = [
     Provider(id: "lmstudio", name: "LM Studio", summary: "Use its running local server", endpoint: "http://127.0.0.1:1234/v1"),
     Provider(id: "gguf", name: "Model file", summary: "Choose a GGUF on this computer", endpoint: nil),
     Provider(id: "custom", name: "Another server", summary: "Enter a local address", endpoint: nil),
-    Provider(id: "cloud", name: "Cloud model", summary: "Use a service with your own API key. What you send leaves this Mac.", endpoint: nil),
 ]
 
 /// Presets only fill in the address. Each base address and its models route (`GET <base>/models`) was checked against the provider\u{2019}s
@@ -105,12 +104,12 @@ struct ModelSetupForm: View {
             BTEyebrow(settings ? "Add a model" : "Your models")
             Text(settings ? "Add or change a model" : "Connect a model. Start a conversation.").font(BTFont.body(18, .semibold)).tracking(-0.27)
                 .foregroundStyle(theme.ink).btLines(18, 1.5).padding(.top, 8)
-            Text("Choose where your model lives. Black Team fills in the connection details. Use a downloaded model to keep inference on this computer; a cloud model needs your own key and sends what you write to its service.")
+            Text("Choose where your model lives. Black Team fills in the connection details. Use a local server or a downloaded model.")
                 .btBody(12.5, 1.8, theme.muted).frame(maxWidth: 680, alignment: .leading).padding(.top, 14).padding(.bottom, 22)
             if running { runningCard.padding(.bottom, 20) }
             VStack(alignment: .leading, spacing: 20) {
                 providerGrid
-                if cloud { cloudFields } else if server { serverFields } else { fileFields }
+                if server { serverFields } else { fileFields }
                 advanced
                 saveRow
             }
@@ -155,7 +154,7 @@ struct ModelSetupForm: View {
 
     private var providerGrid: some View {
         VStack(spacing: 10) {
-            ForEach(0..<3, id: \.self) { row in
+            ForEach(0..<2, id: \.self) { row in
                 BTTwoColumns(gap: 10) {
                     ForEach(providers[(row * 2)..<min(providers.count, row * 2 + 2)]) { item in
                         BTProviderCard(name: item.name, summary: item.summary, selected: provider == item.id) { choose(item) }
@@ -329,7 +328,7 @@ struct ModelSetupForm: View {
         file = current.file; runtime = current.runtime; mmproj = current.mmproj; draft = current.draft
         context = current.context; threads = current.threads; gpuLayers = current.gpuLayers
         workspace = config.workspace
-        provider = fresh ? "ollama" : current.source == "cloud" ? "cloud" : current.source == "gguf" ? "gguf" : providers.first { $0.endpoint == current.endpoint }?.id ?? "custom"
+        provider = fresh || current.source == "cloud" ? "ollama" : current.source == "gguf" ? "gguf" : providers.first { $0.endpoint == current.endpoint }?.id ?? "custom"
         if current.source == "cloud" { cloudPreset = cloudPresets.first { $0.address == current.endpoint }?.id ?? "other" }
     }
 

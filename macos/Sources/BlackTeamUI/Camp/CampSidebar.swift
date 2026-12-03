@@ -27,11 +27,9 @@ struct CampSidebar: View {
                 Text("WORKSPACE").font(BTFont.mono(9)).tracking(1.44).foregroundStyle(theme.faint).frame(height: 13.5).padding(.horizontal, 12)
                 VStack(spacing: 2) {
                     NavRow(title: "Chat", selected: model.campPage == .chat) { model.showCamp(.chat) }
-                    NavRow(title: "Room", selected: model.campPage == .room) { model.showCamp(.room) }
-                    NavRow(title: "Memory", selected: model.campPage == .memory) { model.showCamp(.memory) }
-                    NavRow(title: "Plugins", selected: model.campPage == .plugins) { model.showCamp(.plugins) }
-                    NavRow(title: "Servers & access", selected: model.campPage == .servers) { model.showCamp(.servers) }
-                    commandRow
+                    NavRow(title: "Models", selected: model.campPage == .models) { model.showCamp(.models) }
+                    NavRow(title: "Harnesses", selected: model.campPage == .harnesses) { model.showCamp(.harnesses) }
+                    NavRow(title: "Settings", selected: model.campPage == .settings) { model.showCamp(.settings) }
                 }
                 Button { model.newConversation() } label: {
                     HStack(spacing: 8) { Text("\u{FF0B} New conversation").font(BTFont.body(12, .medium)); Spacer(minLength: 0) }
@@ -45,10 +43,7 @@ struct CampSidebar: View {
                 lists
                 ThemePicker(stored: $storedTheme)
                 TextWeightPicker().padding(.top, 6)
-                Text(model.cloudSelected ? "Cloud \u{00B7} \(model.cloud.provider)" : "Private \u{00B7} On this computer").font(BTFont.mono(8)).tracking(1.12)
-                    .foregroundStyle(model.cloudSelected ? theme.warn : theme.faint)
-                    .lineSpacing(max(0, 8 * 1.7 - BTFont.natural(8, mono: true)))
-                    .padding(.horizontal, 8).padding(.top, 14).frame(maxWidth: .infinity, alignment: .leading).btRule()
+                Text("Local Only · Private").font(BTFont.mono(8)).foregroundStyle(theme.faint).padding(.horizontal, 8).padding(.top, 14).btRule()
             }
             .padding(.top, metrics.sidebarTop).padding(.horizontal, metrics.sidebarSide).padding(.bottom, 20)
             .frame(width: metrics.sidebarWidth - 1, alignment: .topLeading)
@@ -58,12 +53,7 @@ struct CampSidebar: View {
         .frame(width: metrics.sidebarWidth)
         .frame(maxHeight: .infinity)
         .background(theme.sidebar.ignoresSafeArea())
-        .confirmationDialog("Allow cloud models in \(allowing?.name ?? "this project")?", isPresented: Binding(get: { allowing != nil }, set: { if !$0 { allowing = nil } }), titleVisibility: .visible) {
-            Button("Allow cloud models") { if let project = allowing { Task { await model.setProjectCloud(project, allowed: true) } }; allowing = nil }
-            Button("Keep it local only", role: .cancel) { allowing = nil }
-        } message: {
-            Text("Conversations in this project may then use a cloud model. What you type, and in Code the files the agent reads and the output of its commands, are sent to that service. Conversations that use a local model still stay on this Mac.")
-        }
+
     }
 
     /// `nav button.launch`: a hairline above, the grid icon, the name and an arrow.
@@ -142,7 +132,6 @@ struct CampSidebar: View {
                     IconView(.folder, size: 14).foregroundStyle(open ? theme.accent : theme.muted)
                     Text(project.name).font(BTFont.body(12, .medium)).lineLimit(1).truncationMode(.tail)
                     Spacer(minLength: 0)
-                    if project.cloudAllowed { IconView(.globe, size: 12).foregroundStyle(theme.warn).help("Cloud models allowed in this project") }
                     if !mine.isEmpty { Text("\(mine.count)").font(BTFont.mono(10)).foregroundStyle(theme.faint) }
                 }
                 .foregroundStyle(open ? theme.ink : theme.ink2)
@@ -155,11 +144,7 @@ struct CampSidebar: View {
             .disabled(!project.exists || model.locked)
             .contextMenu {
                 Button("Reveal in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: project.workspace)]) }.disabled(!project.exists)
-                if project.cloudAllowed {
-                    Button("Make local only") { Task { await model.setProjectCloud(project, allowed: false) } }.disabled(model.busy)
-                } else {
-                    Button("Allow cloud models\u{2026}") { allowing = project }.disabled(model.busy)
-                }
+
             }
             .accessibilityLabel(project.name)
             .accessibilityValue(open ? "expanded" : "collapsed")

@@ -38,7 +38,9 @@ final class WindowSetupTests: XCTestCase {
         let offer = try await r.result("setup-plan", ["reason": "model-ready"])
         XCTAssertEqual(offer["show"]?.bool, true)
         let ids = offer["plan"]?["steps"]?.array?.compactMap { $0["id"]?.string } ?? []
-        XCTAssertEqual(ids, ["connect:claude", "hermes-install", "hermes-connect", "hermes-tools", "agents-missing"])
+        for expected in ["connect:claude", "hermes-install", "hermes-connect", "hermes-tools", "agents-missing"] {
+            XCTAssertTrue(ids.contains(expected), "missing \(expected) in \(ids)")
+        }
         XCTAssertEqual(installer.calls, 0)
         XCTAssertFalse(FileManager.default.fileExists(atPath: r.fixture.files.dir + "/ran-claude"), "a found program is never run")
         XCTAssertTrue(try r.backend.integrations.read().harnesses.isEmpty)

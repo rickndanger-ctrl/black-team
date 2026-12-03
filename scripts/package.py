@@ -15,8 +15,11 @@ import zipfile
 
 
 def digest(path):
+    checksum = hashlib.sha256()
     with path.open('rb') as handle:
-        return hashlib.file_digest(handle, 'sha256').hexdigest()
+        for chunk in iter(lambda: handle.read(1024 * 1024), b''):
+            checksum.update(chunk)
+    return checksum.hexdigest()
 
 
 def copy_tree(source, target):

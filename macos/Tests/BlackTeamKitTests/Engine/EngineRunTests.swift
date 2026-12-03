@@ -184,25 +184,7 @@ extension EngineTests {
         XCTAssertEqual(more.reply["content"], "Finished now.")
     }
 
-    func testTheMoneyCeilingStopsACloudRunAtThePricesThePersonSet() async throws {
-        let s = try cloudSetup(); let seen = Seen()
-        try settings.updateGlobal { $0.prices["cloud.test/model-x"] = ModelPrice(input: 10, output: 30); $0.check = false }
-        try settings.updateThread(s.id) { $0.moneyCeiling = 0.01 }
-        // 500 read and 20 written per request: $0.0056 each.
-        try await go(s, fakeModel([Step(calls: [("list", [:])]), Step(calls: [("list", ["path": "."])]), Step(calls: [("search", ["pattern": "x"])]), Step(text: "never")], seen: seen))
-        XCTAssertEqual(seen.count, 2)
-        assertMatch(s.reply["content"]?.string ?? "", "^I stopped because this conversation reached its spending limit of \\$0\\.010 \\(it has spent \\$0\\.011 at the prices you set\\)")
-        XCTAssertEqual(runRecord(s)["cost"]?.double ?? 0, 0.0112, accuracy: 0.00001)
-        XCTAssertEqual(s.thread.value["usage"]?["prompt"], 1000)
-    }
 
-    func testAMoneyCeilingWithoutAPriceStopsBeforeAnythingIsSent() async throws {
-        let s = try cloudSetup(); let seen = Seen()
-        try settings.updateThread(s.id) { $0.moneyCeiling = 1 }
-        try await go(s, fakeModel([Step(text: "never")], seen: seen))
-        XCTAssertEqual(seen.count, 0)
-        assertMatch(s.reply["content"]?.string ?? "", "no price is set for Cloud X")
-    }
 
     func testAMoneyCeilingMeansNothingForAModelOnThisComputer() async throws {
         let s = try setup(); let seen = Seen()
@@ -212,14 +194,6 @@ extension EngineTests {
         XCTAssertNil(runRecord(s)["cost"])
     }
 
-    func testCostIsShownFromTheReportedUsageOnlyForACloudModelWithAPrice() async throws {
-        let s = try cloudSetup()
-        try settings.updateGlobal { $0.prices["cloud.test/model-x"] = ModelPrice(input: 2, output: 8); $0.check = false }
-        try await go(s, fakeModel([Step(text: "Hi.")]))
-        XCTAssertEqual(runRecord(s)["cost"]?.double ?? 0, 500.0 / 1e6 * 2 + 20.0 / 1e6 * 8, accuracy: 1e-9)
-        let line = RunRecord(json: runRecord(s)).line(price: ModelPrice(input: 2, output: 8))
-        assertMatch(line, "^Done\\. 520 tokens, \\$0\\.0012 spent$")
-    }
 
     // MARK: Checking before finishing
 
@@ -266,16 +240,6 @@ extension EngineTests {
         XCTAssertEqual(seen.count, 1)
     }
 
-    func testTheReviewIsOnByDefaultForACloudModel() async throws {
-        let s = try cloudSetup(); let seen = Seen()
-        try await go(s, fakeModel([Step(calls: [("write", ["path": "a.txt", "content": "x"])]), Step(text: "Done."), Step(text: "All good."), Step(text: "never")], seen: seen))
-        XCTAssertEqual(seen.count, 3)
-        try settings.updateThread(s.id) { $0.check = false }
-        let off = try cloudSetup(); let seenOff = Seen()
-        try settings.updateThread(off.id) { $0.check = false }
-        try await go(off, fakeModel([Step(calls: [("write", ["path": "a.txt", "content": "x"])]), Step(text: "Done.")], seen: seenOff))
-        XCTAssertEqual(seenOff.count, 2)
-    }
 
     // MARK: Working memory
 
@@ -307,11 +271,4 @@ extension EngineTests {
         XCTAssertEqual(runRecord(s)["tokens"], JSONValue.number(41060), "the summary request is counted too")
     }
 
-    func testASummaryIsWrittenByDefaultForACloudModel() async throws {
-        let s = try cloudSetup(); let seen = Seen()
-        try settings.updateGlobal { $0.check = false }
-        try await go(s, fakeModel(trimmingScript(summaryText: "Cloud summary."), seen: seen))
-        XCTAssertEqual(seen.count, 3)
-        XCTAssertEqual(try saved(s.id)["summary"], "Cloud summary.")
-    }
 }

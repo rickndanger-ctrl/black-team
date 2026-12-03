@@ -80,6 +80,26 @@ private final class IdleGuard: @unchecked Sendable {
     func stop() { watchdog?.cancel() }
 }
 
+/// Retries only before a response is consumed, so partial streamed output is never duplicated.
+func localStreamWithRetry(_ request: URLRequest, fetch: HTTPStreamFetch, signal: CancelSignal? = nil,
+                          delay: @Sendable (UInt64) async throws -> Void = { try await Task.sleep(nanoseconds: $0) }) async throws -> (HTTPURLResponse, HTTPLines) {
+    let delays: [UInt64] = [500_000_000, 1_500_000_000]
+    for attempt in 0...delays.count {
+        if Task.isCancelled || signal?.isCancelled == true { throw CancellationError() }
+        do {
+            let result = try await fetch(request)
+            if !(502...504).contains(result.0.statusCode) || attempt == delays.count { return result }
+        } catch {
+            if Task.isCancelled || signal?.isCancelled == true || error is CancellationError { throw CancellationError() }
+            let code = (error as NSError)
+            let transient = code.domain == NSURLErrorDomain && [NSURLErrorTimedOut, NSURLErrorNetworkConnectionLost, NSURLErrorCannotConnectToHost, NSURLErrorNotConnectedToInternet].contains(code.code)
+            if !transient || attempt == delays.count { throw error }
+        }
+        try await delay(delays[attempt])
+    }
+    throw CancellationError()
+}
+
 extension Engine {
     /// One streamed completion. Returns the text, any tool calls, and the two measured speeds.
     /// A local model can be silent for minutes while it reads; it is only stuck when the gap
@@ -88,6 +108,7 @@ extension Engine {
                                 fetch: @escaping HTTPStreamFetch, onText: @escaping @Sendable (String) throws -> Void = { _ in },
                                 now: @escaping @Sendable () -> Date = { Date() }) async throws -> Completion {
         if signal?.isCancelled == true || Task.isCancelled { throw CancellationError() }
+        _ = try localEndpoint(endpoint)
         let sent = now()
         let idle = IdleGuard(milliseconds: idleMs)
         var request = URLRequest(url: URL(string: endpoint + "/chat/completions")!)
@@ -117,7 +138,7 @@ extension Engine {
 
     private static func stream(_ request: URLRequest, fetch: HTTPStreamFetch, signal: CancelSignal?, idle: IdleGuard,
                                onText: @Sendable (String) throws -> Void, now: @Sendable () -> Date, sent: Date) async throws -> Completion {
-        let (response, lines) = try await fetch(request)
+        let (response, lines) = try await localStreamWithRetry(request, fetch: fetch, signal: signal)
         idle.alive()
         guard (200..<300).contains(response.statusCode) else {
             var raw = ""
@@ -189,7 +210,36 @@ extension Engine {
             timings = CompletionTimings(promptN: Double(usage.promptTokens), promptPerSecond: Double(usage.promptTokens) / read,
                                         predictedN: Double(usage.completionTokens), predictedPerSecond: Double(usage.completionTokens) / write)
         }
-        return Completion(text: text, calls: slots.keys.sorted().map { ToolCallPart(id: slots[$0]!.id, name: slots[$0]!.name, arguments: slots[$0]!.arguments) },
-                          finish: finished, usage: usage, timings: timings)
+        var calls = slots.keys.sorted().map { ToolCallPart(id: slots[$0]!.id, name: slots[$0]!.name, arguments: slots[$0]!.arguments) }
+        if calls.isEmpty {
+            let parsed = inlineToolCalls(text)
+            text = parsed.text
+            calls = parsed.calls
+        }
+        return Completion(text: text, calls: calls, finish: finished, usage: usage, timings: timings)
+    }
+}
+
+extension Engine {
+    static func inlineToolCalls(_ text: String) -> (text: String, calls: [ToolCallPart]) {
+        let pattern = "<tool_call>([\\s\\S]*?)</tool_call>"
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return (text, []) }
+        let matches = regex.matches(in: text, range: NSRange(text.startIndex..., in: text))
+        var cleaned = text, calls: [ToolCallPart] = []
+        for match in matches.reversed() {
+            guard let whole = Range(match.range, in: cleaned), let payload = Range(match.range(at: 1), in: cleaned),
+                  let value = try? JSONValue.parse(String(cleaned[payload])), let name = value["name"]?.string, !name.isEmpty,
+                  let args = value["arguments"], args.object != nil || args.string != nil else { continue }
+            calls.insert(ToolCallPart(id: EText.hex(8), name: name, arguments: args.string ?? args.text()), at: 0)
+            cleaned.removeSubrange(whole)
+        }
+        return (cleaned, calls)
+    }
+
+    static func boundedToolOutput(_ text: String, limit: Int = 6000) -> String {
+        let chars = Array(text)
+        guard chars.count > limit else { return text }
+        let kept = max(0, limit - 40), head = kept / 2, tail = kept - head
+        return String(chars.prefix(head)) + "\n[truncated \(chars.count - kept) chars]\n" + String(chars.suffix(tail))
     }
 }

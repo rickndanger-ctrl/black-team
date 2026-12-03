@@ -30,6 +30,7 @@ extension DesktopControl {
     }
 
     func cloudRead(_ action: String, _ input: [String: JSONValue], _ unsupported: ([String], String) throws -> Void) async throws -> JSONValue {
+        if action == "cloud-discover" { throw BlackTeamError(localOnlyNotice) }
         switch action {
         case "cloud-discover":
             try unsupported(["endpoint", "apiKey"], "Unsupported cloud setting.")
@@ -58,6 +59,7 @@ extension DesktopControl {
     }
 
     func cloudChange(_ action: String, _ input: [String: JSONValue], _ unsupported: ([String], String) throws -> Void) async throws -> JSONValue {
+        if ["cloud-save", "project-cloud", "agent-signin", "agent-update"].contains(action) { throw BlackTeamError(localOnlyNotice) }
         switch action {
         case "cloud-save":
             try unsupported(["endpoint", "id", "apiKey", "name", "context", "workspace"], "Unsupported cloud setting.")

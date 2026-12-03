@@ -21,7 +21,6 @@ Commands (black-team <command> --help for details):
   models                              the saved models
   use <key>                           make a saved model the one in use
   optimize [model]                    measure this computer and keep the fastest settings for a model
-  cloud add | models                  save a cloud model; ask a service which models it offers
   chat "<message>"                    one chat message, with the details printed after
   code "<message>"                    one message to the model working in a folder
   agent claude|codex "<task>"         hand a task to your Claude Code or Codex subscription

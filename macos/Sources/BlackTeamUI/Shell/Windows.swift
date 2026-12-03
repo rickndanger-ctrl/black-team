@@ -45,7 +45,7 @@ public struct CampRoot: View {
 struct CommandShell: View {
     @ObservedObject var model: AppModel
     var body: some View {
-        WindowShell(sidebar: { CommandSidebar(model: model) }, content: { CommandMain(model: model) })
+        WindowShell(sidebar: { CampSidebar(model: model) }, content: { CampMain(model: model) })
     }
 }
 

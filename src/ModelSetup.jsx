@@ -1,25 +1,24 @@
 import React, {useState} from 'react';
 import {native} from './desktop.mjs';
-import CloudModel from './Cloud.jsx';
 
 const baseModel={source:'server',endpoint:'http://127.0.0.1:11434/v1',id:'',name:'',file:'',runtime:'',context:4096,gpuLayers:0,threads:4,mmproj:'',draft:''};
 const filename=value=>value.split('/').filter(Boolean).at(-1)||'';
 const modelLabel=value=>filename(value).replace(/\.gguf$/i,'').slice(0,120);
-const providers=[['ollama','Ollama','Use models downloaded in Ollama','http://127.0.0.1:11434/v1'],['lmstudio','LM Studio','Use its running local server','http://127.0.0.1:1234/v1'],['gguf','Model file','Choose a GGUF on this computer'],['custom','Another server','Enter a local address'],['cloud','Cloud model','Use a service with your own API key. What you send leaves this computer.']];
-const providerFor=model=>model.kind==='cloud'?'cloud':model.source==='gguf'?'gguf':providers.find(p=>p[3]===model.endpoint)?.[0]||'custom';
+const providers=[['ollama','Ollama','Use models downloaded in Ollama','http://127.0.0.1:11434/v1'],['lmstudio','LM Studio','Use its running local server','http://127.0.0.1:1234/v1'],['gguf','Model file','Choose a GGUF on this computer'],['custom','Another server','Enter a local address']];
+const providerFor=model=>model.source==='gguf'?'gguf':providers.find(p=>p[3]===model.endpoint)?.[0]||'custom';
 
 export default function ModelSetup({status,onSave,onAction,busy,settings=false,onCloudSaved}) {
   // A cloud model in use has its own form below, so its cloud fields never go into the local model form.
   const inUse=status.config?.model?.kind==='cloud'?{}:status.config?.model;
   const [form,setForm]=useState(()=>({model:{...baseModel,...inUse,...(!status.setupComplete?{source:'server',name:''}:{})},workspace:status.config?.workspace||''}));
-  const [provider,setProvider]=useState(()=>status.config?.model?.kind==='cloud'?'cloud':providerFor(form.model));
+  const [provider,setProvider]=useState(()=>providerFor(form.model));
   const [models,setModels]=useState([]);
   const [checking,setChecking]=useState(false);
   const [error,setError]=useState('');
   const [message,setMessage]=useState('');
   // A cloud model has no process to stop, so it never shows the connected card.
   const running=status.config?.model?.kind!=='cloud'&&(status.runtime?.ready||['starting','running'].includes(status.runtime?.state));
-  const cloud=provider==='cloud';
+  const cloud=false;
   const server=provider!=='gguf'&&!cloud;
   const update=(key,value)=>setForm(previous=>({...previous,model:{...previous.model,[key]:value}}));
   const discover=async(endpoint=form.model.endpoint,apiKey=form.model.apiKey)=>{
@@ -69,7 +68,7 @@ export default function ModelSetup({status,onSave,onAction,busy,settings=false,o
     {running&&<div className="connection-card"><div><strong>{status.config.model.name}</strong><p>{status.runtime.busy?'Finish or stop the current response before changing models.':'Connected. Disconnect here to choose another model.'}</p></div><button type="button" className="secondary" disabled={busy||status.runtime.busy} onClick={()=>onAction('runtime-stop',{},'Ready to choose another model.')}>Change model</button></div>}
     <fieldset disabled={busy||checking||running}>
       <div className="provider-grid full" role="group" aria-label="Where is your model?">{providers.map(([id,name,description])=><button type="button" key={id} aria-pressed={provider===id} className={`provider-card${provider===id?' selected':''}`} onClick={()=>chooseProvider(id)}><strong>{name}</strong><span>{description}</span></button>)}</div>
-      {cloud?<CloudModel status={status} busy={busy} onSaved={onCloudSaved}/>:server?<>
+      {server?<>
         {provider==='custom'&&<label className="form-field full">Local server address<input value={form.model.endpoint} placeholder="http://127.0.0.1:1234/v1" onChange={e=>{setModels([]);setMessage('');setForm(previous=>({...previous,model:{...previous.model,endpoint:e.target.value,id:'',apiKey:''}}));}}/></label>}
         <div className="button-row full"><button type="button" className="secondary" onClick={()=>discover()}>{checking?'Finding models…':'Find models'}</button><small>{provider==='ollama'?'Start Ollama first.':provider==='lmstudio'?'Turn on the local server in LM Studio first.':'Start your server and enable its API first.'}</small></div>
         {checking&&<p className="full" role="status">Checking your local server…</p>}

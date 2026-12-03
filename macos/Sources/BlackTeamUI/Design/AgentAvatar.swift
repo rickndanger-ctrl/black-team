@@ -17,14 +17,13 @@ enum AvatarState: Equatable {
     var isActive: Bool { self != .idle }
 }
 
-/// The emblem as the assistant's avatar, with a ring that breathes and orbits only while the model works.
-/// With Reduce Motion on, the ring is shown still.
+/// The emblem as the assistant's avatar: a flat, still, sharp square mark. A tiny 6pt dot (the same one used
+/// for "Running / Local") shows while the model is working — no glow, no breathing, no orbiting ring.
 struct AgentAvatar: View {
     var state: AvatarState = .idle
     var large = false
     var diameter: CGFloat?
     @Environment(\.btTheme) private var theme
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(state: AvatarState = .idle, large: Bool = false, diameter: CGFloat? = nil) { self.state = state; self.large = large; self.diameter = diameter }
     init(activity: ResponseActivity?, large: Bool = false) { self.init(state: AvatarState(activity), large: large) }
@@ -32,41 +31,18 @@ struct AgentAvatar: View {
     private var size: CGFloat { diameter ?? (large ? 76 : 42) }
 
     var body: some View {
-        ZStack {
-            Circle().fill(.black)
-            if let mark = BrandArt.mark {
-                Image(decorative: mark, scale: 1).resizable().interpolation(.high).aspectRatio(contentMode: .fit).clipShape(Circle())
-            }
-        }
-        .frame(width: size, height: size)
-        .overlay(Circle().stroke(theme.line2, lineWidth: 1))
-        .shadow(color: .black.opacity(0.4), radius: 4, y: 2)
-        .overlay {
-            if state.isActive {
-                TimelineView(.animation(paused: reduceMotion)) { timeline in
-                    ring(at: reduceMotion ? 0 : timeline.date.timeIntervalSinceReferenceDate)
+        RoundedRectangle(cornerRadius: size * 0.28, style: .continuous)
+            .fill(theme.surface2)
+            .overlay(RoundedRectangle(cornerRadius: size * 0.28, style: .continuous).stroke(theme.line2, lineWidth: 1))
+            .overlay(IconView(.terminal, size: size * 0.46, stroke: 1.5).foregroundStyle(theme.ink))
+            .frame(width: size, height: size)
+            .overlay(alignment: .bottomTrailing) {
+                if state.isActive {
+                    Circle().fill(theme.ok).frame(width: 6, height: 6)
+                        .overlay(Circle().stroke(theme.surface2, lineWidth: 1.5))
+                        .offset(x: 1, y: 1)
                 }
-                .frame(width: size + 8, height: size + 8)
             }
-        }
-        .frame(width: size, height: size)
-        .accessibilityLabel(state.isActive ? "Black Team is working" : "Black Team")
-    }
-
-    private func ring(at t: TimeInterval) -> some View {
-        let breathe = 0.75 + 0.25 * cos(2 * .pi * t / 2.6)           // opacity 1 down to 0.5
-        let angle = Angle.degrees(360 * (t.truncatingRemainder(dividingBy: 2.2)) / 2.2)
-        return ZStack {
-            Circle().stroke(theme.accent, lineWidth: 1)
-                .shadow(color: theme.ring, radius: 4.5)
-                .shadow(color: theme.ring, radius: 11)
-                .opacity(breathe)
-            ZStack {
-                Circle().trim(from: 0.625, to: 0.875).stroke(theme.accent, style: StrokeStyle(lineWidth: 2, lineCap: .butt))
-                Circle().trim(from: 0.875, to: 1.0).stroke(theme.ring, lineWidth: 2)
-                Circle().trim(from: 0, to: 0.125).stroke(theme.ring, lineWidth: 2)
-            }
-            .rotationEffect(angle)
-        }
+            .accessibilityLabel(state.isActive ? "Black Team is working" : "Black Team")
     }
 }

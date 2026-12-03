@@ -702,37 +702,8 @@ func ledgerText(_ ledger: RunLedger) -> String {
             print("Optimized for \(Place.this): \(final["summary"]?.string ?? "")")
             return 0
 
-        case "cloud":
-            let action = arguments.isEmpty ? "" : arguments.removeFirst()
-            if arguments.contains("--key") { fail("A key is never taken from the command line. Put it in an environment variable and pass --key-env NAME.", code: 2) }
-            func key(_ name: String?) -> String? {
-                guard let name else { return nil }
-                guard let value = ProcessInfo.processInfo.environment[name], !value.isEmpty else { fail("The environment variable \(name) is empty or not set.", code: 2) }
-                return value
-            }
-            if action == "add" {
-                guard let url = option("--url"), let keyName = option("--key-env"), let id = option("--model") else {
-                    fail("cloud add needs --url, --key-env and --model.\n\n\(usage)", code: 2)
-                }
-                let name = option("--name") ?? id
-                let context = Int(option("--context") ?? "") ?? 128_000
-                let form: JSONValue = ["model": ["source": "cloud", "endpoint": .string(url), "id": .string(id), "apiKey": .string(key(keyName) ?? ""), "name": .string(name),
-                                                 "context": .number(Double(context))]]
-                _ = try await backend.saveSetup(form)
-                let status = try await backend.status()
-                if asJSON { printJSON(status.cloud) } else { print("Saved cloud model \(name) at \(status.cloud.provider). It is now the model in use. Conversations with it leave \(Place.this).") }
-                return 0
-            }
-            if action == "models" {
-                let url = option("--url"), keyName = option("--key-env")
-                let found: DiscoveredCloud
-                if let url { found = try await backend.discoverCloud(endpoint: url, apiKey: key(keyName) ?? "") }
-                else { found = try await backend.discoverCloud(endpoint: try backend.configStore.read().model.endpoint) }
-                if asJSON { printJSON(found.models.map { ["id": JSONValue.string($0.id)] }); return 0 }
-                for item in found.models { print(item.id + (item.context.map { "\t\($0) tokens" } ?? "")) }
-                return 0
-            }
-            fail(usage, code: 2)
+        case "cloud", "cloud-test":
+            fail(localOnlyNotice)
 
         case "vision":
             let action = arguments.isEmpty ? "" : arguments.removeFirst()

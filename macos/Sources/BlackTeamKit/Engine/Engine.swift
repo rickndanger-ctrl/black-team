@@ -202,6 +202,8 @@ public final class Engine: @unchecked Sendable {
 
     private func perform(thread: ThreadRef, config: Config, runtime: EngineRuntime, endpoint: String, job: JobState, stop: CancelSignal,
                          save: @escaping @Sendable (JSONValue) throws -> Void, mode: String, workspace: String, room: RoomToolHost?) async throws {
+        if config.model.source == "cloud" { throw BlackTeamError(localOnlyNotice) }
+        _ = try localEndpoint(endpoint)
         let contextWindow = config.model.context
         if contextWindow < Engine.MIN_CONTEXT {
             throw BlackTeamError("Code needs a context window of at least \(EText.grouped(Engine.MIN_CONTEXT)) tokens. Raise it in Settings, and in your model server if you use one.")
@@ -541,7 +543,7 @@ public final class Engine: @unchecked Sendable {
                     if let artifact = outcome.artifact, turn.artifactCount < 100 { turn.addArtifact(artifact.json) }
                     if let log = outcome.log, !log.isEmpty { memory.log.append(log) }
                     memory.todo = tools.todo
-                    memory.messages.append(["role": "tool", "tool_call_id": .string(item.id), "content": .string(outcome.output)])
+                    memory.messages.append(["role": "tool", "tool_call_id": .string(item.id), "content": .string(Engine.boundedToolOutput(outcome.output, limit: limits.resultChars))])
                     var done: [String: JSONValue] = ["type": "tool_result", "name": .string(name), "output": .string(EText.prefix(redact(outcome.output), 4000)), "error": .bool(outcome.error)]
                     if let change = outcome.change {
                         var shown = change.json.object ?? [:]

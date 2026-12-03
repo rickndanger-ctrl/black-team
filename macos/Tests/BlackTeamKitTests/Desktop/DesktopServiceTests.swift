@@ -186,7 +186,7 @@ final class DesktopControlTests: XCTestCase {
         let rig = try await ServiceRig(self)
         await rig.fails("server-discover", "{\"endpoint\":\"http://127.0.0.1:1/v1\",\"extra\":1}", with: "Unsupported server discovery setting.")
         await rig.fails("server-discover", "{}", with: "Enter a local server URL such as http://127.0.0.1:11434/v1.")
-        await rig.fails("server-discover", "{\"endpoint\":\"https://example.com/v1\"}", with: "Use a loopback HTTP address with a port and /v1 (localhost, 127.0.0.1, or [::1]).")
+        await rig.fails("server-discover", "{\"endpoint\":\"https://example.com/v1\"}", with: "Use a loopback or private LAN HTTP address with a port and /v1.")
         await rig.fails("model-inspect", "{\"file\":\"/x.gguf\",\"more\":true}", with: "Unsupported setup setting.")
         await rig.fails("models-add", "{\"items\":[],\"x\":1}", with: "Unsupported setup setting.")
         await rig.fails("models-add", "{}", with: "Choose at least one model to add.")

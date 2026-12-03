@@ -45,19 +45,6 @@ final class WindowImageTests: XCTestCase {
         XCTAssertEqual(badPath.status, 404)
     }
 
-    func testPicturesGoToACloudServiceOnlyWithTheConversationAndAreNamedInTheNotice() async throws {
-        let r = try await WindowRig(self, images: true)
-        try await r.addCloud()
-        let check = await r.desktop("GET", "/api/privacy")
-        XCTAssertEqual(check["willLeave"]?.array?.compactMap { $0.string }, ["your messages, and any pictures you attach"])
-        let up = await upload(r)
-        let sent = await r.chat("what is this", ["images": [up["id"] ?? .null]])
-        XCTAssertEqual(sent.status, 202, sent.text)
-        let cloud = r.requests.list.filter { $0.url?.host == r.host }
-        XCTAssertEqual(cloud.count, 1)
-        XCTAssertTrue(String(decoding: cloud[0].httpBody ?? Data(), as: UTF8.self).contains("data:image/"))
-        XCTAssertFalse(r.requestText.contains("Vault-Secret"))
-    }
 
     func testBadPicturesAreRefusedInTheMacsWords() async throws {
         let r = try await WindowRig(self, images: true)

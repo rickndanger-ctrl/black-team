@@ -173,13 +173,3 @@ func lastMessage(_ backend: Backend, _ threadId: String) -> JSONValue {
     backend.history.get(threadId)?["messages"]?.array?.last ?? .null
 }
 
-extension BackendCloudTests {
-    /// An instance used only for its helpers and constants (XCTest on Linux has no plain `init()`).
-    static func helper() -> BackendCloudTests {
-        #if os(Linux)
-        return BackendCloudTests(name: "helper") { _ in }
-        #else
-        return BackendCloudTests()
-        #endif
-    }
-}

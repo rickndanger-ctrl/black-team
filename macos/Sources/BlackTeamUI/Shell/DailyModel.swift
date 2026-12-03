@@ -41,7 +41,7 @@ extension AppModel {
 
     var modelCards: [ModelCardInfo] {
         let runtime = status?.runtime
-        return (status?.models ?? []).map { item in
+        return (status?.models ?? []).filter { !$0.isCloud }.map { item in
             var state = "off"
             // A cloud model has no server to start: it is reached when a message is sent.
             if item.active, item.isCloud { state = "ready" } else if item.active {
@@ -76,13 +76,10 @@ extension AppModel {
     }
 
     var harnessCards: [HarnessCardInfo] {
-        var cards = [HarnessCardInfo(id: "chat", name: "Black Team Chat", detail: "A simple conversation", kind: "Built in", builtIn: true),
-                     HarnessCardInfo(id: "code", name: "Black Team Code", detail: "Edits files, runs commands", kind: "Built in", builtIn: true)]
-        let saved = status?.integrations?.harnesses ?? []
-        let apps = installed?.apps ?? []
-        for app in apps { cards.append(HarnessCardInfo(id: app.id, name: app.name, detail: describe(app: app.id), kind: "Terminal", builtIn: false)) }
-        for item in saved where !apps.contains(where: { $0.id == item.id || $0.executable == item.executable }) {
-            cards.append(HarnessCardInfo(id: item.id, name: item.name, detail: "Your own launcher", kind: "Terminal", builtIn: false))
+        let presets: [(String, String)] = [("claude", "Claude Code (Local)"), ("codex", "Codex (Local)"), ("dsh", "DeepSeek (Local)")]
+        var cards = [HarnessCardInfo(id: "code", name: "Black Team", detail: "Built-in local coding", kind: "Built in", builtIn: true)]
+        for (id, name) in presets where (installed?.apps ?? []).contains(where: { $0.id == id && $0.preset }) {
+            cards.append(HarnessCardInfo(id: id, name: name, detail: "Uses your local model", kind: "Terminal", builtIn: false))
         }
         return cards
     }
@@ -103,7 +100,7 @@ extension AppModel {
         }
         launching = true
         defer { launching = false }
-        func entry() -> HarnessEntry? { status?.integrations?.harnesses.first { $0.id == card.id } }
+        func entry() -> HarnessEntry? { status?.integrations?.harnesses.first { $0.id == card.id && $0.preset == card.id } }
         if entry() == nil, let app = installed?.apps.first(where: { $0.id == card.id }) { await connect(app: app) }
         if let item = entry() { await open(harness: item) }
     }

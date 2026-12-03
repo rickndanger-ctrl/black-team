@@ -204,15 +204,6 @@ extension EngineTests {
         XCTAssertEqual(runRecord(s)["phase"], "done")
     }
 
-    func testAConversationSentToACloudServiceGetsNoSkills() async throws {
-        let store = skillStore()
-        try store.save(try store.draft(name: "private-routine", description: "Mine.", body: "Secret-ish steps.", project: false, workspace: nil))
-        let s = try cloudSetup(); let seen = Seen()
-        try settings.updateGlobal { $0.check = false }
-        try await go(s, fakeModel([Step(text: "Hi.")], seen: seen), skills: store)
-        XCTAssertFalse(seen[0]["messages"]![0]!["content"]!.string!.contains("private-routine"))
-        XCTAssertFalse(seen[0]["tools"]!.array!.contains { $0["function"]?["name"] == "skill" })
-    }
 
     func testTheListOfSkillsIsReadOncePerConversationSoTheCachedPromptStaysValid() async throws {
         let store = skillStore()

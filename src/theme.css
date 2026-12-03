@@ -9,54 +9,47 @@
   --radius-lg: 10px;
   --control: 38px;
 
-  /* Covert: matte black, a soft haze of light, silver controls. */
+  /* Covert: matte stealth black. Flat, opaque surfaces. Zero glow, zero haze, zero neon.
+     One restrained bone accent, plus a quiet 6pt green dot for "running / local". */
   color-scheme: dark;
-  --bg: #07090c;
-  --haze:
-    radial-gradient(1400px 800px at 18% -6%, #434c5a 0%, #434c5a00 58%),
-    radial-gradient(1800px 700px at 50% 0%, #1b212a 0%, #1b212a00 70%),
-    radial-gradient(900px 600px at 105% 72%, #182028 0%, #18202800 62%),
-    repeating-linear-gradient(115deg, #ffffff03 0 1px, transparent 1px 5px),
-    linear-gradient(165deg, #0b0e12 0%, #07090c 55%, #040506 100%);
-  --edge: #ffffff08;
-  --sidebar: #090b0f;
-  --surface: #10141a;
-  --surface-2: #161b22;
-  --field: #0a0d11;
-  --ink: #e9edf2;
-  --ink-2: #c2c9d2;
-  --muted: #8b95a2;
-  --faint: #626c78;
-  --line: #232931;
-  --line-2: #353d48;
-  --accent: #d8dee6;
-  --accent-2: #f2f5f8;
-  --on-accent: #0b0e12;
-  --ring: #d8dee628;
+  --bg: #0E0F11;
+  --haze: none;
+  --edge: #ffffff14;
+  --sidebar: #131518;
+  --surface: #191C20;
+  --surface-2: #1E2126;
+  --field: #15171B;
+  --ink: #ECEEEF;
+  --ink-2: #C7CBCF;
+  --muted: #8B929B;
+  --faint: #5F666D;
+  --line: #ffffff14;
+  --line-2: #ffffff1f;
+  --accent: #D4CEC3;
+  --accent-2: #E3DED4;
+  --on-accent: #0E0F11;
+  --ring: #D4CEC328;
   --btn-primary-bg: var(--accent);
   --btn-primary-ink: var(--on-accent);
   --btn-primary-line: var(--accent);
   --btn-primary-hover: var(--accent-2);
-  --ok: #a3c7b2; --ok-bg: #111f19; --ok-line: #2a4236;
-  --warn: #d9c18d; --warn-bg: #211d14; --warn-line: #51442a;
-  --bad: #e5a8a8; --bad-bg: #281a1d; --bad-line: #5c353b;
-  --shadow: 0 10px 30px #00000045, 0 1px 2px #00000030;
-  --shadow-lg: 0 24px 70px #00000070;
-  --brand-bg: #000;
-  --brand-caption: #b3b9c3;
-  --mist-1: #8a94a366;
-  --mist-2: #5c667455;
-  --mist-3: #2b313a99;
+  --ok: #4C9A6B; --ok-bg: #15201A; --ok-line: #2A3E31;
+  --warn: #C9B27F; --warn-bg: #201C14; --warn-line: #463B26;
+  --bad: #C47A7A; --bad-bg: #201617; --bad-line: #483034;
+  --shadow: none;
+  --shadow-lg: none;
+  --brand-bg: #0E0F11;
+  --brand-caption: #8B929B;
+  --mist-1: transparent;
+  --mist-2: transparent;
+  --mist-3: transparent;
 }
 
 :root[data-theme="light"] {
-  /* Light: cool paper, white cards, graphite controls. The haze stays, in white. */
+  /* Light: cool paper, white cards, graphite controls. Flat — no haze. */
   color-scheme: light;
   --bg: #eef0f3;
-  --haze:
-    radial-gradient(1100px 650px at 10% -10%, #ffffff 0%, #ffffff00 60%),
-    radial-gradient(900px 600px at 100% 80%, #dbe0e6 0%, #dbe0e600 60%),
-    linear-gradient(165deg, #f4f5f7 0%, #edeff2 60%, #e7eaee 100%);
+  --haze: none;
   --sidebar: #f7f8fa;
   --surface: #ffffff;
   --surface-2: #f3f5f7;
@@ -87,7 +80,7 @@
   /* Ghost: lights off. Pure black, hairline outlines, no haze, no fill. */
   color-scheme: dark;
   --bg: #000;
-  --haze: radial-gradient(900px 500px at 15% -10%, #0c0e11 0%, #00000000 60%);
+  --haze: none;
   --sidebar: #000;
   --surface: #000;
   --surface-2: #0b0c0e;

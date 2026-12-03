@@ -11,7 +11,9 @@ final class LocalServerTests: XCTestCase {
     func testEndpointsStayOnLoopback() async throws {
         XCTAssertEqual(try localEndpoint("http://localhost:11434/v1/"), "http://127.0.0.1:11434/v1")
         XCTAssertEqual(try localEndpoint("http://[::1]:1234/v1"), "http://[::1]:1234/v1")
-        for url in ["https://example.com/v1", "http://192.168.1.2:1234/v1", "http://localhost.evil.test:1234/v1", "http://user:key@localhost:1234/v1",
+        XCTAssertEqual(try localEndpoint("http://192.168.12.202:11434/v1"), "http://192.168.12.202:11434/v1")
+        XCTAssertEqual(try localEndpoint("http://100.64.0.1:11434/v1"), "http://100.64.0.1:11434/v1")
+        for url in ["https://example.com/v1", "http://100.128.0.1:1234/v1", "http://8.8.8.8:1234/v1", "http://localhost.evil.test:1234/v1", "http://user:key@localhost:1234/v1",
                     "http://localhost:1234/v1?key=secret", "http://localhost:1234/v1#x", "file:///tmp/v1", "http://localhost/v1", "http://localhost:1234/v2"] {
             XCTAssertThrowsError(try localEndpoint(url), url)
         }

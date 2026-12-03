@@ -26,22 +26,17 @@ struct ChatControls: View {
 
     var body: some View {
         let locked = model.sending || model.activeJob || model.pending != nil
-        let models = model.status?.models ?? []
+        let models = (model.status?.models ?? []).filter { !$0.isCloud }
         // Saved models first, then the subscription agents found on this Mac (`agent:<engine>`), chosen as the next message's agent.
-        let options = models.map { ($0.key, label($0)) } + model.agentMenu.map { ($0.key, $0.label) }
+        let options = models.map { ($0.key, label($0)) }
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
                 if options.count > 1 {
                     BTSelect(options: options,
-                             selection: Binding(get: { model.activeAgent.map { "agent:\($0.engine)" } ?? models.first(where: \.active)?.key ?? "" },
-                                                set: { key in
-                                                    if key.hasPrefix("agent:") {
-                                                        model.chooseAgent(AgentService.allCases.first { "agent:\($0.engine)" == key })
-                                                    } else {
-                                                        model.chooseAgent(nil)
-                                                        Task { await model.switchModel(key) }
-                                                    }
-                                                }),
+                             selection: Binding(get: { models.first(where: \.active)?.key ?? "" }, set: { key in
+                                 model.chooseAgent(nil)
+                                 Task { await model.switchModel(key) }
+                             }),
                              placeholder: model.modelName, browser: true)
                         .disabled(locked || model.busy)
                         .accessibilityLabel("Model")
@@ -49,18 +44,9 @@ struct ChatControls: View {
                     BTSelect(options: [("", models.first.map(label) ?? model.modelName)], selection: .constant(""), placeholder: model.modelName, browser: true)
                         .accessibilityLabel("Model")
                 }
-                if model.activeAgent != nil {
-                    // The pace menu has no effect on a subscription agent, so it is not shown for one.
-                    BTSelect(options: AgentPermission.allCases.map { ($0, permissionLabel($0)) },
-                             selection: Binding(get: { model.agentPermission }, set: { model.setAgentPermission($0) }), browser: true)
-                        .disabled(locked)
-                        .accessibilityLabel("Permission")
-                } else {
-                    BTSelect(options: AppModel.paceWords.map { ($0.id, $0.id) },
-                             selection: Binding(get: { drafts.draft(model.draftKey).mode }, set: { drafts.set(model.draftKey, mode: $0) }), browser: true)
-                        .disabled(locked)
-                        .accessibilityLabel("Response depth")
-                }
+                BTSelect(options: AppModel.paceWords.map { ($0.id, $0.id) },
+                         selection: Binding(get: { drafts.draft(model.draftKey).mode }, set: { drafts.set(model.draftKey, mode: $0) }), browser: true)
+                    .disabled(locked).accessibilityLabel("Response depth")
                 if let project = model.activeProject {
                     HStack(spacing: 7) {
                         IconView(.folder, size: 13).foregroundStyle(theme.accent)
@@ -75,8 +61,7 @@ struct ChatControls: View {
                     .padding(.leading, 12).padding(.trailing, 10).frame(height: 34)
                     .overlay(RoundedRectangle(cornerRadius: Theme.radius).inset(by: 0.5).stroke(theme.line2, lineWidth: 1))
                 }
-                let leaves = model.leavesThisMac
-                PrivacyTag(leaves: leaves.cloud, provider: leaves.provider)
+                Text("Local Only · Private").font(BTFont.mono(9)).foregroundStyle(theme.faint)
                 Spacer(minLength: 0)
                 if let usage = model.usage { UsageLine(usage: usage) } else if let meter = model.meter { SpeedMeterView(meter: meter) }
             }

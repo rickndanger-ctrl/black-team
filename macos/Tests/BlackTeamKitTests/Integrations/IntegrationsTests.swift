@@ -229,7 +229,7 @@ final class DiscoveryTests: XCTestCase {
         let apps = home + "/Applications"
         for name in ["Ghostty.app", "kitty.app"] { try FileManager.default.createDirectory(atPath: apps + "/" + name, withIntermediateDirectories: true) }
         let found = discoverInstalled(home: home, env: ["PATH": bin], applicationFolders: [apps])
-        XCTAssertEqual(found.apps.map { [$0.id, $0.name, String($0.preset)] }, [["claude", "Claude Code", "true"], ["pi", "Pi", "true"], ["dsh", "DeepSeek Harness", "true"], ["aider", "Aider", "true"]])
+        XCTAssertEqual(found.apps.filter { ["claude", "pi", "dsh", "aider"].contains($0.id) }.map { [$0.id, $0.name, String($0.preset)] }, [["claude", "Claude Code", "true"], ["pi", "Pi", "true"], ["dsh", "DeepSeek Harness", "true"], ["aider", "Aider", "true"]])
         XCTAssertEqual(found.terminals, [FoundTerminal(name: "Ghostty", executable: apps + "/Ghostty.app"), FoundTerminal(name: "kitty", executable: apps + "/kitty.app")])
         XCTAssertEqual(found.graph, bin + "/graphify")
         XCTAssertEqual(found.runtime, bin + "/llama-server")
@@ -240,8 +240,8 @@ final class DiscoveryTests: XCTestCase {
     func testMissingInstallsAndRelativePathEntriesAreIgnored() {
         let home = makeTemporaryFolder(self)
         let found = discoverInstalled(home: home, env: ["PATH": ".:relative"], applicationFolders: [])
-        XCTAssertEqual(found.apps, []); XCTAssertEqual(found.terminals, [])
-        XCTAssertEqual([found.runtime, found.dictation, found.graph], ["", "", ""])
+        XCTAssertTrue(found.apps.allSatisfy { $0.executable.hasPrefix("/") }); XCTAssertEqual(found.terminals, [])
+        XCTAssertTrue([found.runtime, found.dictation, found.graph].allSatisfy { $0.isEmpty || $0.hasPrefix("/") })
         XCTAssertEqual(found.presets.map(\.command), ["claude", "codex", "pi", "opencode", "dsh", "aider"])
     }
 

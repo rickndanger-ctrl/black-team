@@ -86,7 +86,7 @@ private func validateShape(_ config: JSONValue, cloud: CloudRules) throws {
         throw BlackTeamError("Choose a GGUF file, an existing local server or a cloud model.")
     }
     // A cloud model's address is checked as a cloud address; every other source still only ever talks to this Mac.
-    if source == "cloud" { _ = try cloud(model["endpoint"]?.string ?? "") } else { _ = try localEndpoint(model["endpoint"]?.string ?? "") }
+    if source == "cloud" { throw BlackTeamError(localOnlyNotice) } else { _ = try localEndpoint(model["endpoint"]?.string ?? "") }
     guard let key = model["apiKey"]?.string else { throw BlackTeamError("The server API key must contain only printable characters without spaces.") }
     _ = try serverHeaders(key)
     try requireText(model["id"], "Server model ID", max: 256)
@@ -349,7 +349,11 @@ public final class ConfigStore: @unchecked Sendable {
         } catch {
             throw BlackTeamError("Cannot read Black Team configuration: \((error as? BlackTeamError)?.message ?? "the file is not valid JSON").")
         }
-        return try merged(defaults(), try checkInput(input)).config
+        var saved = try requireObject(input, "configuration")
+        // Legacy cloud selections are never activated; retain unrelated local settings.
+        if saved["model"]?["source"]?.string == "cloud" { saved["model"] = configJSON(defaults())["model"] }
+        saved.removeValue(forKey: "cloudProfiles")
+        return try merged(defaults(), try checkInput(.object(saved))).config
     }
 
     @discardableResult

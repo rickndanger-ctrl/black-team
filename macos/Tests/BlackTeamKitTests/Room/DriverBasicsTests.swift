@@ -169,20 +169,17 @@ final class RosterTests: XCTestCase {
         let backend = try fixture.make()
         let a = try backend.createProject(name: "First"), b = try backend.createProject(name: "Second")
         let local = try XCTUnwrap(backend.savedModels.list().first { !$0.isCloud }).key
-        _ = try await backend.saveSetup(["model": ["source": "cloud", "endpoint": "https://api.cloud-test.com/v1", "id": "big", "apiKey": .string(secret), "name": "Cloud Big",
-                                                    "context": .number(100_000)]])
-        let cloud = try XCTUnwrap(backend.savedModels.list().first { $0.isCloud }).key
-        return (fixture, backend, a, b, local, cloud)
+        return (fixture, backend, a, b, local, local)
     }
 
     func testCreateAddToAnyRoomSaveAMemberAndHoldNoSecrets() async throws {
         let (fixture, backend, a, b, local, cloud) = try await rig()
         XCTAssertEqual(backend.roster().count, 0)
         _ = try backend.rosterCreate(name: "Ornith", role: "reader", modelKey: local, work: "code")
-        _ = try backend.rosterCreate(name: "Cloud Big", role: "lead", modelKey: cloud, work: "code")
+        _ = try backend.rosterCreate(name: "Second Local", role: "lead", modelKey: cloud, work: "code")
         let list = try backend.rosterCreate(name: "Claude Code", agent: "claude-code", permission: "ask")
-        XCTAssertEqual(list.map(\.entry.name), ["Ornith", "Cloud Big", "Claude Code"])
-        XCTAssertEqual(list.map(\.kind), ["local", "cloud", "cloud"]); XCTAssertEqual(list[1].provider, "api.cloud-test.com")
+        XCTAssertEqual(list.map(\.entry.name), ["Ornith", "Second Local", "Claude Code"])
+        XCTAssertEqual(list.map(\.kind), ["local", "local", "cloud"])
         XCTAssertEqual(list[2].entry.permission, "ask")
         // One step adds it to a project; the room's member is its own copy.
         let one = try backend.roomAddFromRoster(projectId: a.id, rosterId: list[0].entry.id)
@@ -201,8 +198,7 @@ final class RosterTests: XCTestCase {
         XCTAssertEqual((try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? Int), 0o600)
         // A model that left the list is shown as unusable, and removing works.
         _ = try await backend.switchTo(key: local)
-        try await backend.forget(key: cloud)
-        XCTAssertEqual(backend.roster().first { $0.entry.name == "Cloud Big" }?.usable, false)
+        // The active model cannot be forgotten; removal from the roster still works.
         XCTAssertEqual(try backend.rosterRemove(id: list[1].entry.id).map(\.entry.name), ["Ornith", "Claude Code", "Codex"])
         // Mistakes are explained.
         do { _ = try backend.rosterCreate(name: "  "); XCTFail() } catch { XCTAssertTrue(messageOf(error).contains("name")) }

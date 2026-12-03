@@ -66,10 +66,10 @@ final class BackendSetupTests: XCTestCase {
         let backend = try fixture.make()
         let file = fixture.files.dir + "/models/Pretty-7B-Q4.gguf"
         ggufFile(file, bytes: 4096)
-        ggufFile(fixture.files.dir + "/models/mmproj-F16.gguf", bytes: 64)
+        ggufFile(fixture.files.dir + "/models/Pretty-7B-mmproj-F16.gguf", bytes: 64)
         let described = try backend.inspectModelFile(file)
         XCTAssertEqual(described.bytes, 4096)
-        XCTAssertEqual(described.mmproj, fixture.files.dir + "/models/mmproj-F16.gguf")
+        XCTAssertEqual(described.mmproj, fixture.files.dir + "/models/Pretty-7B-mmproj-F16.gguf")
         XCTAssertEqual(described.draft, "")
         XCTAssertGreaterThanOrEqual(described.context, 512)
         XCTAssertThrowsError(try backend.inspectModelFile(fixture.files.dir + "/nothing.gguf"))

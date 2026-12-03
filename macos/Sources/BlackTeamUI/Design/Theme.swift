@@ -90,29 +90,26 @@ struct Theme {
         }
     }
 
+    /// Matte stealth black: flat opaque surfaces, zero glow, zero haze. A single restrained bone accent and a
+    /// quiet 6pt green dot for "running / local" are the only colour accents in the whole app.
     static let covert: Theme = {
-        let accent = Color(css: "#d8dee6")
+        let accent = Color(css: "#D4CEC3")
         return Theme(
             id: .covert, isDark: true,
-            bg: Color(css: "#07090c"), sidebar: Color(css: "#090b0f"), surface: Color(css: "#10141a"),
-            surface2: Color(css: "#161b22"), field: Color(css: "#0a0d11"), edge: Color(css: "#ffffff08"),
-            ink: Color(css: "#e9edf2"), ink2: Color(css: "#c2c9d2"), muted: Color(css: "#8b95a2"), faint: Color(css: "#626c78"),
-            line: Color(css: "#232931"), line2: Color(css: "#353d48"),
-            accent: accent, accent2: Color(css: "#f2f5f8"), onAccent: Color(css: "#0b0e12"), ring: Color(css: "#d8dee628"),
-            btnPrimaryBg: accent, btnPrimaryInk: Color(css: "#0b0e12"), btnPrimaryLine: accent, btnPrimaryHover: Color(css: "#f2f5f8"),
-            ok: Color(css: "#a3c7b2"), okBg: Color(css: "#111f19"), okLine: Color(css: "#2a4236"),
-            warn: Color(css: "#d9c18d"), warnBg: Color(css: "#211d14"), warnLine: Color(css: "#51442a"),
-            bad: Color(css: "#e5a8a8"), badBg: Color(css: "#281a1d"), badLine: Color(css: "#5c353b"),
-            shadow: ShadowSpec(layers: [.init(color: Color(css: "#00000045"), radius: 15, y: 10), .init(color: Color(css: "#00000030"), radius: 1, y: 1)]),
-            shadowLg: ShadowSpec(layers: [.init(color: Color(css: "#00000070"), radius: 35, y: 24)]),
-            brandBg: .black, brandCaption: Color(css: "#b3b9c3"),
-            mist1: Color(css: "#8a94a366"), mist2: Color(css: "#5c667455"), mist3: Color(css: "#2b313a99"),
-            hazeLayers: [
-                HazeLayer(cx: 0.18, cy: -0.06, rx: 1400, ry: 800, color: Color(css: "#434c5a"), stop: 0.58),
-                HazeLayer(cx: 0.5, cy: 0, rx: 1800, ry: 700, color: Color(css: "#1b212a"), stop: 0.70),
-                HazeLayer(cx: 1.05, cy: 0.72, rx: 900, ry: 600, color: Color(css: "#182028"), stop: 0.62),
-            ],
-            hazeBase: [.init(color: Color(css: "#0b0e12"), location: 0), .init(color: Color(css: "#07090c"), location: 0.55), .init(color: Color(css: "#040506"), location: 1)])
+            bg: Color(css: "#0E0F11"), sidebar: Color(css: "#131518"), surface: Color(css: "#191C20"),
+            surface2: Color(css: "#1E2126"), field: Color(css: "#15171B"), edge: Color(css: "#ffffff14"),
+            ink: Color(css: "#ECEEEF"), ink2: Color(css: "#C7CBCF"), muted: Color(css: "#8B929B"), faint: Color(css: "#5F666D"),
+            line: Color(css: "#ffffff14"), line2: Color(css: "#ffffff1f"),
+            accent: accent, accent2: Color(css: "#E3DED4"), onAccent: Color(css: "#0E0F11"), ring: Color(css: "#D4CEC328"),
+            btnPrimaryBg: accent, btnPrimaryInk: Color(css: "#0E0F11"), btnPrimaryLine: accent, btnPrimaryHover: Color(css: "#E3DED4"),
+            ok: Color(css: "#4C9A6B"), okBg: Color(css: "#15201A"), okLine: Color(css: "#2A3E31"),
+            warn: Color(css: "#C9B27F"), warnBg: Color(css: "#201C14"), warnLine: Color(css: "#463B26"),
+            bad: Color(css: "#C47A7A"), badBg: Color(css: "#201617"), badLine: Color(css: "#483034"),
+            shadow: .none, shadowLg: .none,
+            brandBg: Color(css: "#0E0F11"), brandCaption: Color(css: "#8B929B"),
+            mist1: .clear, mist2: .clear, mist3: .clear,
+            hazeLayers: [],
+            hazeBase: [.init(color: Color(css: "#0E0F11"), location: 0), .init(color: Color(css: "#0E0F11"), location: 1)])
     }()
 
     static let light: Theme = {
@@ -127,15 +124,12 @@ struct Theme {
         t.ok = Color(css: "#2f6b4a"); t.okBg = Color(css: "#e9f3ed"); t.okLine = Color(css: "#bcd8c7")
         t.warn = Color(css: "#7a5a14"); t.warnBg = Color(css: "#f9f2dd"); t.warnLine = Color(css: "#e4d3a4")
         t.bad = Color(css: "#9a3843"); t.badBg = Color(css: "#f9e9eb"); t.badLine = Color(css: "#e5bfc4")
-        t.shadow = ShadowSpec(layers: [.init(color: Color(css: "#1a1e2412"), radius: 12, y: 8), .init(color: Color(css: "#1a1e240f"), radius: 1, y: 1)])
-        t.shadowLg = ShadowSpec(layers: [.init(color: Color(css: "#1a1e2428"), radius: 30, y: 24)])
+        t.shadow = .none
+        t.shadowLg = .none
         t.brandCaption = Color(css: "#5a6370")
-        t.mist1 = Color(css: "#3a414c55"); t.mist2 = Color(css: "#5a626e44"); t.mist3 = Color(css: "#15181d66")
-        t.hazeLayers = [
-            HazeLayer(cx: 0.10, cy: -0.10, rx: 1100, ry: 650, color: Color(css: "#ffffff"), stop: 0.60),
-            HazeLayer(cx: 1.0, cy: 0.80, rx: 900, ry: 600, color: Color(css: "#dbe0e6"), stop: 0.60),
-        ]
-        t.hazeBase = [.init(color: Color(css: "#f4f5f7"), location: 0), .init(color: Color(css: "#edeff2"), location: 0.6), .init(color: Color(css: "#e7eaee"), location: 1)]
+        t.mist1 = .clear; t.mist2 = .clear; t.mist3 = .clear
+        t.hazeLayers = []
+        t.hazeBase = [.init(color: Color(css: "#eef0f3"), location: 0), .init(color: Color(css: "#eef0f3"), location: 1)]
         return t
     }()
 
@@ -151,9 +145,9 @@ struct Theme {
         t.warn = Color(css: "#c9b27f"); t.warnBg = .clear; t.warnLine = Color(css: "#4a4027")
         t.bad = Color(css: "#d49a9a"); t.badBg = .clear; t.badLine = Color(css: "#55343a")
         t.shadow = .none
-        t.shadowLg = ShadowSpec(layers: [])
-        t.mist1 = Color(css: "#3a3f4733"); t.mist2 = Color(css: "#2a2e3433"); t.mist3 = .clear
-        t.hazeLayers = [HazeLayer(cx: 0.15, cy: -0.10, rx: 900, ry: 500, color: Color(css: "#0c0e11"), stop: 0.60)]
+        t.shadowLg = .none
+        t.mist1 = .clear; t.mist2 = .clear; t.mist3 = .clear
+        t.hazeLayers = []
         t.hazeBase = [.init(color: .black, location: 0), .init(color: .black, location: 1)]
         return t
     }()

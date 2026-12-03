@@ -29,6 +29,22 @@ public enum RuntimePlatform: String, Sendable {
     }
 }
 
+public enum RuntimeGPU: String, Sendable {
+    case cuda, rocm, vulkan
+
+    public static func detect() -> RuntimeGPU? {
+        #if os(Linux)
+        let fm = FileManager.default
+        if fm.fileExists(atPath: "/dev/nvidiactl"), HardwareProfile.linuxGPU()?.vendor == "NVIDIA" { return .cuda }
+        if fm.fileExists(atPath: "/dev/kfd"), HardwareProfile.linuxGPU()?.vendor == "AMD" { return .rocm }
+        if HardwareProfile.linuxGPU() != nil,
+           ((try? fm.contentsOfDirectory(atPath: "/usr/share/vulkan/icd.d")) ?? []).contains(where: { $0.hasSuffix(".json") }),
+           ((try? fm.contentsOfDirectory(atPath: "/dev/dri")) ?? []).contains(where: { $0.hasPrefix("renderD") }) { return .vulkan }
+        #endif
+        return nil
+    }
+}
+
 /// A downloadable llama.cpp build for one architecture.
 public struct RuntimeAsset: Codable, Sendable, Equatable {
     public var name: String
@@ -79,16 +95,18 @@ public final class RuntimeInstaller: @unchecked Sendable {
     public let dataFolder: URL
     private let architecture: MacArchitecture
     private let platform: RuntimePlatform
+    private let gpu: RuntimeGPU?
     private let fetch: RuntimeFetcher
     private let downloader: FileDownloading
     private let versionTimeout: TimeInterval
 
     /// `fetch`, `downloader` and `architecture` are injectable for tests.
     public init(dataFolder: URL, architecture: MacArchitecture = .current, platform: RuntimePlatform = .current, fetch: RuntimeFetcher? = nil,
-                downloader: FileDownloading = Downloader(), versionTimeout: TimeInterval = 20) {
+                gpu: RuntimeGPU? = RuntimeGPU.detect(), downloader: FileDownloading = Downloader(), versionTimeout: TimeInterval = 20) {
         self.dataFolder = dataFolder
         self.architecture = architecture
         self.platform = platform
+        self.gpu = gpu
         self.fetch = fetch ?? RuntimeInstaller.githubFetch
         self.downloader = downloader
         self.versionTimeout = versionTimeout
@@ -115,7 +133,7 @@ public final class RuntimeInstaller: @unchecked Sendable {
         for url in [RuntimeInstaller.latestURL, RuntimeInstaller.listURL] {
             do {
                 let data = try await fetch(url)
-                if let release = RuntimeInstaller.selectRelease(from: data, architecture: architecture, platform: platform) { return release }
+                if let release = RuntimeInstaller.selectRelease(from: data, architecture: architecture, platform: platform, gpu: gpu) { return release }
             } catch { firstError = firstError ?? error }
         }
         if let firstError, firstError is BlackTeamError { throw firstError }
@@ -152,6 +170,13 @@ public final class RuntimeInstaller: @unchecked Sendable {
             DownloadRequest(url: release.asset.url, destination: archive, expectedSHA256: release.asset.sha256,
                             expectedSize: release.asset.size, allowedHostSuffixes: DownloadHosts.github),
             progress: { progress?(.downloading($0)) })
+
+        if let expected = release.asset.sha256 {
+            guard expected.count == 64, expected.allSatisfy({ $0.isHexDigit && $0.isASCII }),
+                  try Downloader.sha256(of: archive).lowercased() == expected.lowercased() else {
+                throw BlackTeamError("The downloaded runtime did not match its SHA-256 checksum.")
+            }
+        }
 
         progress?(.extracting)
         try? fm.removeItem(at: staging)
@@ -214,32 +239,34 @@ public final class RuntimeInstaller: @unchecked Sendable {
 
     /// Picks the macOS package for `architecture` from a GitHub release (one object) or a list of them.
     /// In a list the highest bNNNN tag that has the package wins; drafts and non-bNNNN tags are skipped.
-    public static func selectRelease(from data: Data, architecture: MacArchitecture, platform: RuntimePlatform = .current) -> RuntimeRelease? {
+    public static func selectRelease(from data: Data, architecture: MacArchitecture, platform: RuntimePlatform = .current, gpu: RuntimeGPU? = nil) -> RuntimeRelease? {
         guard let json = try? JSONValue.parse(data) else { return nil }
         let releases: [JSONValue] = json.array ?? [json]
         var best: RuntimeRelease?
         for release in releases {
             guard release["draft"]?.bool != true, let tag = release["tag_name"]?.string, buildNumber(tag) >= 0,
-                  let asset = selectAsset(from: release["assets"]?.array ?? [], architecture: architecture, platform: platform) else { continue }
+                  let asset = selectAsset(from: release["assets"]?.array ?? [], architecture: architecture, platform: platform, gpu: gpu) else { continue }
             if best == nil || buildNumber(tag) > buildNumber(best!.tag) { best = RuntimeRelease(tag: tag, asset: asset) }
         }
         return best
     }
 
-    /// The plain build, not variants: `llama-bNNNN-bin-macos-arm64.tar.gz` (or `.zip`) on the Mac, and
-    /// `llama-bNNNN-bin-ubuntu-x64.tar.gz` / `…-ubuntu-arm64.tar.gz` (the CPU build, not Vulkan, CUDA, ROCm…) on Linux.
-    public static func selectAsset(from assets: [JSONValue], architecture: MacArchitecture, platform: RuntimePlatform = .current) -> RuntimeAsset? {
+    /// Prefer the requested Linux GPU backend when available, otherwise select the plain build.
+    public static func selectAsset(from assets: [JSONValue], architecture: MacArchitecture, platform: RuntimePlatform = .current, gpu: RuntimeGPU? = nil) -> RuntimeAsset? {
         let stem = "-bin-\(platform.rawValue)-\(architecture.rawValue)"
         var candidates: [(rank: Int, asset: RuntimeAsset)] = []
         for item in assets {
             guard let name = item["name"]?.string, name.hasPrefix("llama-"), let link = item["browser_download_url"]?.string,
                   let url = URL(string: link) else { continue }
             let rank: Int
-            if name.hasSuffix(stem + ".tar.gz") { rank = 0 }
-            else if name.hasSuffix(stem + ".zip") { rank = 1 }
+            let gpuPattern = "-bin-ubuntu-" + (gpu?.rawValue ?? "") + "-"
+            if platform == .ubuntu, gpu != nil, name.contains(gpuPattern),
+               name.hasSuffix("-\(architecture.rawValue).tar.gz") { rank = 0 }
+            else if name.hasSuffix(stem + ".tar.gz") { rank = 2 }
+            else if name.hasSuffix(stem + ".zip") { rank = 3 }
             else { continue }
             var digest = item["digest"]?.string
-            if let value = digest, value.hasPrefix("sha256:") { digest = String(value.dropFirst(7)) } else { digest = nil }
+            if let value = digest, value.lowercased().hasPrefix("sha256:") { digest = String(value.dropFirst(7)) } else if digest == nil { digest = nil } else { continue }
             candidates.append((rank, RuntimeAsset(name: name, size: item["size"]?.double.map { Int64($0) }, url: url, sha256: digest)))
         }
         return candidates.min { $0.rank < $1.rank }?.asset

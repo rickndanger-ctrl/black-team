@@ -138,18 +138,13 @@ extension Backend {
 
     /// What a subscription agent run would do, whatever model is selected: the agent runs on its maker's cloud.
     public func agentPrivacyCheck(service: AgentService, threadId: String?, project projectId: String?, viaPhone: Bool = false) -> PrivacyCheck {
-        let existing = threadId.flatMap { history.get($0) }
-        let wanted = existing != nil ? existing?["project"]?.string : projectId
-        let project = locked { projects.first { $0.id == wanted } }
-        return cloudDecision(destination: .agent(service), alternative: nil, existing: existing, project: project, kind: "chat", viaPhone: viaPhone)
+        return PrivacyCheck(outcome: .projectLocalOnly, message: localOnlyNotice)
     }
 
     /// THE GATE. The runner must call this before starting, resuming or messaging a subscription agent, and must not proceed if it
     /// throws. `existing` is the saved conversation (nil for a new one). Returns the level and provider to save on a new conversation.
     func authorizeAgentRun(service: AgentService, existing: JSONValue?, project: Project?, viaPhone: Bool) throws -> (privacy: String, provider: String) {
-        let check = cloudDecision(destination: .agent(service), alternative: nil, existing: existing, project: project, kind: "chat", viaPhone: viaPhone)
-        if let refusal = check.refusal { throw BlackTeamError(refusal) }
-        return ("cloud", service.provider)
+        throw BlackTeamError(localOnlyNotice)
     }
 
     /// What would happen if this message were sent now. The interface asks this to show the pre-send notice and the refusal
@@ -167,15 +162,13 @@ extension Backend {
     /// "Send this conversation to <service>": turns a conversation into a cloud one, after the person has confirmed by naming the
     /// service. The vault's contents are taken out of it first (Core, recalled notes, recall results). Nothing is sent by this call.
     public func convertToCloud(threadId: String, confirmingProvider: String) throws {
-        let config = try configStore.read()
-        guard config.model.source == "cloud" else { throw BlackTeamError("Select a cloud model first.") }
-        try convert(threadId: threadId, provider: cloudHost(config.model.endpoint, rules: cloudRules), confirming: confirmingProvider)
+        throw BlackTeamError(localOnlyNotice)
     }
 
     /// The same conversion for a subscription agent: the confirmation must name the agent's provider (e.g. "anthropic.com").
     /// Works whatever model is selected.
     public func convertToCloud(threadId: String, confirmingProvider: String, agent: AgentService) throws {
-        try convert(threadId: threadId, provider: agent.provider, confirming: confirmingProvider)
+        throw BlackTeamError(localOnlyNotice)
     }
 
     private func convert(threadId: String, provider: String, confirming confirmingProvider: String) throws {
@@ -233,22 +226,7 @@ extension Backend {
     // MARK: A Chat turn with a cloud model
 
     func cloudChatTurn(job: JobState, signal: CancelSignal, ref: ThreadRef, config: Config, mode: String) async throws {
-        func check() throws { if signal.isCancelled { throw CancellationError() } }
-        let target = try cloudRules(config.model.endpoint)
-        let thread = ref.value
-        job.progress = "Reading conversation context\u{2026}"
-        // No Core, no recalled notes: the vault stays on this Mac.
-        let prepared = try prepareCloudContext(messages: ChatStream.messagesFor(thread, cloud: true), context: config.model.context, mode: mode)
-        try check()
-        ref.updateLast { $0["context"] = prepared.report.json }
-        job.context = prepared.report.json
-        job.progress = "Waiting for \(target.host)\u{2026}"
-        let messages = try modelMessages(prepared.messages, threadId: thread["id"]?.string ?? "")
-        let (_, lines) = try await CloudRequest.openStream(endpoint: target, model: config.model.id, apiKey: config.model.apiKey, capabilities: capabilities,
-                                                           timeout: 30 * 60, stream: stream) { caps in
-            CloudRequest.body(model: config.model.id, messages: messages, tools: nil, maxTokens: prepared.maxTokens, mode: mode, caps: caps)
-        }
-        try await readReply(lines, job: job, signal: signal, ref: ref, prepared: prepared, cloudHost: target.host)
+        throw BlackTeamError(localOnlyNotice)
     }
 }
 

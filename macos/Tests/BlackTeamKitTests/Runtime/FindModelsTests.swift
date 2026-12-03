@@ -35,8 +35,8 @@ final class FindModelsTests: XCTestCase {
         let dir = makeTemporaryFolder(self), home = dir + "/home"
         let loaded = gguf(home + "/models/ornith/Ornith-35B-Q4.gguf")
         gguf(home + "/models/qwen/Qwen-27B-Q4.gguf")
-        gguf(home + "/models/qwen/mmproj-F16.gguf")
-        gguf(home + "/models/qwen/mtp-Qwen-27B.gguf")
+        gguf(home + "/models/qwen/Qwen-mmproj-F16.gguf")
+        gguf(home + "/models/qwen/Qwen-27B-mtp.gguf")
         gguf(home + "/models/split/Big-00002-of-00003.gguf")
         gguf(home + "/Downloads/tiny.gguf", bytes: 1024 * 1024)
         FileManager.default.createFile(atPath: home + "/Downloads/notes.gguf", contents: Data("not a model at all, just text padding".utf8))
@@ -64,7 +64,7 @@ final class FindModelsTests: XCTestCase {
         XCTAssertEqual(found.files.map { [$0.name, $0.runtime, String($0.context), String($0.tooBig)] },
                        [["Own-8B-Q8_0", "/usr/bin/llama-server", "32768", "false"], ["Qwen-27B-Q4", "/usr/bin/llama-server", "32768", "false"]])
         let qwen = found.files[1]
-        XCTAssertEqual([(qwen.mmproj as NSString).lastPathComponent, (qwen.draft as NSString).lastPathComponent], ["mmproj-F16.gguf", "mtp-Qwen-27B.gguf"])
+        XCTAssertEqual([(qwen.mmproj as NSString).lastPathComponent, (qwen.draft as NSString).lastPathComponent], ["Qwen-mmproj-F16.gguf", "Qwen-27B-mtp.gguf"])
         XCTAssertTrue(found.looked.ports.contains(18081) && found.looked.ports.contains(1234))
         XCTAssertEqual(found.looked.folders, [home + "/models", home + "/Downloads", data + "/models"])
         XCTAssertTrue(asked.value.allSatisfy { $0.hasPrefix("http://127.0.0.1:") }, "only loopback addresses are contacted")
@@ -95,7 +95,9 @@ final class FindModelsTests: XCTestCase {
         let file = gguf(dir + "/Model-8B-Q4_K_M.gguf")
         XCTAssertEqual(companionsFor(file), Companions(mmproj: "", draft: ""))
         gguf(dir + "/Model-mmproj-F16.gguf"); gguf(dir + "/b-draft.gguf"); gguf(dir + "/a-mtp.gguf")
-        XCTAssertEqual(companionsFor(file), Companions(mmproj: dir + "/Model-mmproj-F16.gguf", draft: dir + "/a-mtp.gguf"))
+        XCTAssertEqual(companionsFor(file), Companions(mmproj: dir + "/Model-mmproj-F16.gguf", draft: ""))
+        gguf(dir + "/Model-mtp.gguf")
+        XCTAssertEqual(companionsFor(file), Companions(mmproj: dir + "/Model-mmproj-F16.gguf", draft: dir + "/Model-mtp.gguf"))
         // With no readable metadata the name comes from the file; context follows the memory left.
         let described = describeFile(file, bytes: 5 << 30, memory: MemoryFigures(total: 64 << 30, free: 32 << 30))
         XCTAssertEqual(described.name, "Model-8B-Q4_K_M")

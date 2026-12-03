@@ -70,7 +70,12 @@ class InstallerTests(unittest.TestCase):
         extract = self.root / f'extracted-{version}'
         extract.mkdir()
         with tarfile.open(artifact) as archive:
-            archive.extractall(extract, filter='data')
+            # This archive was just built from the test fixture. Python 3.9 does
+            # not provide tarfile's extraction filter keyword.
+            if hasattr(tarfile, 'data_filter'):
+                archive.extractall(extract, filter='data')
+            else:
+                archive.extractall(extract)
         return next(extract.iterdir())
 
     def install(self, source, *extra, ok=True):

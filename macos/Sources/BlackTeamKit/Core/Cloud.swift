@@ -11,6 +11,8 @@ import FoundationNetworking
 // MARK: Address
 
 /// A cloud address that passed the check: where requests go, and the host that holds the key.
+public let localOnlyNotice = "Black Team Agent is local-only; cloud providers are disabled."
+
 public struct CloudEndpoint: Equatable, Sendable {
     public let base: String
     public let host: String
@@ -23,8 +25,8 @@ public struct CloudEndpoint: Equatable, Sendable {
 public struct CloudRules: Sendable {
     public let check: @Sendable (String) throws -> CloudEndpoint
     public init(check: @escaping @Sendable (String) throws -> CloudEndpoint) { self.check = check }
-    public static let standard = CloudRules(check: cloudEndpoint)
-    public func callAsFunction(_ value: String) throws -> CloudEndpoint { try check(value) }
+    public static let standard = CloudRules(check: { try cloudEndpoint($0) })
+    public func callAsFunction(_ value: String) throws -> CloudEndpoint { throw BlackTeamError(localOnlyNotice) }
 }
 
 private let cloudAddressHelp = "Use the service\u{2019}s secure address: https, a real host name, and no password, query or fragment (for example https://api.openai.com/v1)."
@@ -35,37 +37,7 @@ private let privateSuffixes = [".localhost", ".local", ".localdomain", ".interna
 /// Accepts only an `https` address with a real, public-style host name. Not `localhost`, not an IP address in any
 /// spelling, no credentials, query or fragment. Local servers go through `localEndpoint` and stay local.
 public func cloudEndpoint(_ value: String) throws -> CloudEndpoint {
-    let bad = BlackTeamError(cloudAddressHelp)
-    let text = value.trimmingCharacters(in: .whitespacesAndNewlines)
-    guard !text.isEmpty, text.utf16.count <= 512, !text.unicodeScalars.contains(where: { $0.value < 0x21 || $0.value > 0x7e }),
-          !text.contains("?"), !text.contains("#"), !text.contains("@"), !text.contains("\\"),
-          let parts = URLComponents(string: text), parts.scheme?.lowercased() == "https",
-          parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil,
-          let rawHost = parts.host?.lowercased(), !rawHost.isEmpty else {
-        if text.lowercased().hasPrefix("http://") { throw BlackTeamError("A cloud service must use https. \(cloudAddressHelp)") }
-        throw bad
-    }
-    var host = rawHost
-    while host.hasSuffix(".") { host.removeLast() }
-    let labels = host.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
-    let labelPattern = #"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"#
-    // At least two labels, each a plain label, and a last label with a letter in it: that refuses every spelling of an IP address.
-    guard host.utf8.count <= 253, labels.count >= 2, labels.allSatisfy({ $0.range(of: labelPattern, options: .regularExpression) != nil }),
-          labels.last!.utf8.count >= 2, labels.last!.contains(where: { $0 >= "a" && $0 <= "z" }) else {
-        throw BlackTeamError("A cloud service needs a real host name, not an IP address or a name on this network. \(cloudAddressHelp)")
-    }
-    if host == "localhost" || privateSuffixes.contains(where: { host.hasSuffix($0) }) {
-        throw BlackTeamError("That address is on this computer or this network. Local models are added as a local server instead; a cloud service needs a public host name.")
-    }
-    let path = parts.percentEncodedPath
-    let segments = path.split(separator: "/", omittingEmptySubsequences: true)
-    guard path.range(of: #"^(/[A-Za-z0-9._~-]+)*/?$"#, options: .regularExpression) != nil, !segments.contains(".."), !segments.contains("."), path.utf8.count <= 200 else { throw bad }
-    var port = ""
-    if let given = parts.port {
-        guard (1...65535).contains(given) else { throw bad }
-        if given != 443 { port = ":\(given)" }
-    }
-    return CloudEndpoint(base: "https://\(host)\(port)\(segments.isEmpty ? "" : "/" + segments.joined(separator: "/"))", host: host)
+    throw BlackTeamError(localOnlyNotice)
 }
 
 /// The host name of a saved cloud address, or "" when it is not one.
@@ -298,31 +270,7 @@ public enum CloudRequest {
     /// `make` builds the body for what is known so far.
     public static func openStream(endpoint: CloudEndpoint, model: String, apiKey: String, capabilities: CloudCapabilities, timeout: TimeInterval,
                                   stream: HTTPStreamFetch, make: (CloudCaps) -> JSONValue) async throws -> (HTTPURLResponse, HTTPLines) {
-        for attempt in 0..<5 {
-            let caps = capabilities.caps(host: endpoint.host, model: model)
-            var request = URLRequest(url: URL(string: endpoint.base + "/chat/completions")!)
-            request.httpMethod = "POST"
-            request.timeoutInterval = timeout
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            for (name, value) in try cloudHeaders(apiKey) { request.setValue(value, forHTTPHeaderField: name) }
-            request.httpBody = Data(make(caps).text().utf8)
-            let response: HTTPURLResponse, lines: HTTPLines
-            do { (response, lines) = try await stream(request) } catch {
-                if error is CancellationError || Task.isCancelled { throw CancellationError() }
-                if let known = error as? BlackTeamError { throw known }
-                throw BlackTeamError("Cannot reach \(endpoint.host). Check your connection.")
-            }
-            if (200..<300).contains(response.statusCode) { return (response, lines) }
-            var raw = ""
-            do { for try await line in lines { raw += line + "\n"; if raw.utf8.count > 65536 { break } } } catch {}
-            let detail = cloudErrorDetail(raw)
-            if attempt < 4, let next = learn(status: response.statusCode, message: detail.message, param: detail.param, from: caps) {
-                capabilities.record(host: endpoint.host, model: model, next)
-                continue
-            }
-            throw failure(status: response.statusCode, raw: raw, host: endpoint.host, keys: [apiKey])
-        }
-        throw BlackTeamError("\(endpoint.host) kept rejecting the request.")
+        throw BlackTeamError(localOnlyNotice)
     }
 }
 

@@ -39,7 +39,7 @@ struct ModelListPanel: View {
     @Environment(\.btTheme) private var theme
 
     var body: some View {
-        let models = model.status?.models ?? []
+        let models = (model.status?.models ?? []).filter { !$0.isCloud }
         let working = model.status?.runtime.busy == true
         if !models.isEmpty {
             BTPanel {

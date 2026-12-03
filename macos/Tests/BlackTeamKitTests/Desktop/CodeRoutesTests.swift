@@ -22,20 +22,6 @@ final class CodeRoutesTests: XCTestCase {
         }
     }
 
-    func testAPriceIsKeptPerCloudModelAndAMoneyLimitAppliesOnlyThere() async throws {
-        let r = try await WindowRig(self)
-        try await r.addCloud()
-        var view = await r.desktop("POST", "/api/code/settings", ["price": ["input": 3, "output": 15], "moneyCeiling": 2.5])
-        XCTAssertEqual(view["model"]?["cloud"], true)
-        XCTAssertEqual(view["model"]?["price"], ["input": 3, "output": 15])
-        XCTAssertEqual(view["moneyCeiling"], 2.5)
-        XCTAssertEqual(view["check"], true, "a cloud model checks by default")
-        XCTAssertEqual(r.backend.codeSettings.global().prices.count, 1)
-        try await r.useLocal()
-        view = await r.desktop("GET", "/api/code/settings")
-        XCTAssertEqual(view["moneyCeiling"], 0, "a model on this computer has no money limit")
-        XCTAssertNil(view["model"]?["price"])
-    }
 
     func testChoicesForOneConversationStayWithThatConversation() async throws {
         let r = try await WindowRig(self)

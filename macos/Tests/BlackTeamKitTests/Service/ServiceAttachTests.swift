@@ -199,6 +199,8 @@ final class ServiceAttachTests: XCTestCase {
 
     func testTheControlRouteGivesTheWindowEverythingTheControlChannelGives() async throws {
         let rig = try await Rig(self)
+        // The fixture has saved models but no active config; select a local server model.
+        _ = try rig.backend.configStore.save(["model": ["source": "server", "endpoint": "http://127.0.0.1:18081/v1", "id": "ornith-1.5-ünï"]])
         let status = try rig.json(rig.control("{\"action\":\"status\",\"data\":{}}"))
         XCTAssertEqual(status["ok"]?.bool, true)
         XCTAssertEqual(status["result"]?["access"]?.string, "desktop")

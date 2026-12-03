@@ -187,11 +187,8 @@ final class RoomTests: XCTestCase {
 
     func testLocalModelMemberSwitchesModelRunsAndLandsInReview() async throws {
         let r = try await rig()
-        let cloudKey = try await addCloudModel(r.backend)
-        XCTAssertEqual(try r.backend.configStore.read().model.source, "cloud")
         let ornith = try member(r, "Ornith", model: r.localKey, work: "chat")
         let t = try addTask(r, "Add tests", detail: "Cover the parser.", to: ornith.id)
-        _ = cloudKey
         try await start(r, t.id)
         XCTAssertEqual(try r.backend.configStore.read().model.source, "gguf")
         let done = try task(r, t.id)
@@ -220,16 +217,11 @@ final class RoomTests: XCTestCase {
 
     func testAgentMemberRunsWithItsPermission() async throws {
         let r = try await rig()
-        let claude = try member(r, "Claude Code", agent: "claude-code", permission: "auto")
-        XCTAssertTrue(claude.usable)
-        let t = try addTask(r, "Fix greet.py", to: claude.id)
-        try await start(r, t.id)
-        let done = try task(r, t.id)
-        XCTAssertEqual(done.status, .review); XCTAssertEqual(done.result, claudeReplyText)
-        XCTAssertGreaterThan(done.changed ?? 0, 0)
-        let thread = try XCTUnwrap(r.backend.history.get(try XCTUnwrap(done.threadId)))
-        XCTAssertEqual(thread["engine"], "claude-code"); XCTAssertEqual(thread["agentPermission"], "auto"); XCTAssertEqual(thread["project"], .string(r.pid))
-        XCTAssertEqual(r.agents.commands.count, 1)
+        let agent = try member(r, "Claude Code", agent: "claude-code")
+        let t = try addTask(r, "Try agent", to: agent.id)
+        await fail({ _ = try await r.backend.roomStart(projectId: r.pid, taskId: t.id) }, contains: localOnlyNotice)
+        XCTAssertEqual(try task(r, t.id).status, .todo)
+        XCTAssertTrue(r.agents.commands.isEmpty)
     }
 
     func testFailedRunReturnsToTodoWithTheError() async throws {
@@ -251,27 +243,12 @@ final class RoomTests: XCTestCase {
     }
 
     func testStoppedAgentRunReturnsToTodo() async throws {
-        let agents = FakeAgentLauncher(lines: [])
-        agents.holdUntilStopped = true
-        let r = try await rig(agents: agents)
-        let claude = try member(r, "Claude Code", agent: "claude-code")
-        let t = try addTask(r, "Long job", to: claude.id)
-        _ = try await r.backend.roomStart(projectId: r.pid, taskId: t.id)
-        XCTAssertEqual(try task(r, t.id).status, .doing)
-        XCTAssertTrue(try r.backend.room(projectId: r.pid).busy)
-        await fail({ _ = try r.backend.roomDeleteTask(projectId: r.pid, taskId: t.id) }, contains: "Stop the running task")
-        await fail({ _ = try r.backend.roomRemoveMember(projectId: r.pid, memberId: claude.id) }, contains: "finish the task")
-        // One job at a time.
-        let other = try addTask(r, "Second", to: claude.id)
-        await fail({ _ = try await r.backend.roomStart(projectId: r.pid, taskId: other.id) }, contains: "already running")
-        XCTAssertEqual(try task(r, other.id).status, .todo)
-        // The tool has really started before Stop is pressed.
-        for _ in 0..<400 where r.agents.commands.isEmpty { try await Task.sleep(nanoseconds: 5_000_000) }
-        XCTAssertEqual(r.agents.commands.count, 1)
-        r.backend.cancel()
-        await r.backend.waitForIdle(); await r.backend.roomSettle()
-        let after = try task(r, t.id)
-        XCTAssertEqual(after.status, .todo); XCTAssertTrue(after.failed); XCTAssertTrue(after.note.lowercased().contains("stopped"))
+        let r = try await rig()
+        let agent = try member(r, "Claude Code", agent: "claude-code")
+        let t = try addTask(r, "Try agent", to: agent.id)
+        await fail({ _ = try await r.backend.roomStart(projectId: r.pid, taskId: t.id) }, contains: localOnlyNotice)
+        XCTAssertEqual(try task(r, t.id).status, .todo)
+        XCTAssertTrue(r.agents.commands.isEmpty)
     }
 
     func testATaskLeftDoingIsSettledFromItsConversation() async throws {
@@ -307,41 +284,17 @@ final class RoomTests: XCTestCase {
     // MARK: The gate
 
     func testLocalOnlyProjectRefusesCloudMembersAndLeavesTheTaskTodo() async throws {
-        let r = try await rig(cloudAllowed: false)
-        let cloudKey = try await addCloudModel(r.backend)
-        _ = try await r.backend.switchTo(key: r.localKey)
-        let big = try member(r, "Cloud Big", model: cloudKey)
-        let claude = try member(r, "Claude Code", agent: "claude-code")
-        XCTAssertEqual(big.kind, "cloud"); XCTAssertFalse(big.usable); XCTAssertTrue(big.reason.contains("local only"))
-        XCTAssertFalse(claude.usable); XCTAssertTrue(claude.reason.contains("local only"))
-        for who in [big, claude] {
-            let t = try addTask(r, "Try \(who.name)", to: who.id)
-            await fail({ _ = try await r.backend.roomStart(projectId: r.pid, taskId: t.id) }, contains: "local only")
-            XCTAssertEqual(try task(r, t.id).status, .todo)
-            XCTAssertNil(try task(r, t.id).threadId)
-        }
+        let r = try await rig()
+        await fail({ _ = try await self.addCloudModel(r.backend) }, contains: localOnlyNotice)
         XCTAssertEqual(try r.backend.configStore.read().model.source, "gguf")
-        XCTAssertEqual(r.agents.commands.count, 0)
-        XCTAssertEqual(r.fixture.requests.list.filter { $0.url?.host == host }.count, 0)
+        XCTAssertTrue(r.fixture.requests.list.isEmpty)
     }
 
     func testAPhoneCannotStartACloudTask() async throws {
         let r = try await rig()
-        let cloudKey = try await addCloudModel(r.backend)
-        _ = try await r.backend.switchTo(key: r.localKey)
-        let big = try member(r, "Cloud Big", model: cloudKey)
-        let claude = try member(r, "Claude Code", agent: "claude-code")
-        for who in [big, claude] {
-            let t = try addTask(r, "From phone \(who.name)", to: who.id)
-            do { _ = try await r.backend.roomStart(projectId: r.pid, taskId: t.id, from: .phone); XCTFail("a phone started a cloud task") } catch {}
-            XCTAssertEqual(try task(r, t.id).status, .todo)
-        }
-        XCTAssertEqual(r.agents.commands.count, 0)
-        XCTAssertEqual(r.fixture.requests.list.filter { $0.url?.host == host }.count, 0)
-        // The same task starts from the Mac.
-        let t = try addTask(r, "From the Mac", to: claude.id)
-        try await start(r, t.id)
-        XCTAssertEqual(try task(r, t.id).status, .review)
+        await fail({ _ = try await self.addCloudModel(r.backend) }, contains: localOnlyNotice)
+        XCTAssertEqual(try r.backend.configStore.read().model.source, "gguf")
+        XCTAssertTrue(r.fixture.requests.list.isEmpty)
     }
 
     func testMembersReportMissingModelAndMissingTool() async throws {
@@ -407,52 +360,16 @@ final class RoomTests: XCTestCase {
 
     func testACloudReceiverGetsOnlyThePreviewedText() async throws {
         let r = try await rig()
-        let cloudKey = try await addCloudModel(r.backend)
-        _ = try await r.backend.switchTo(key: r.localKey)
-        let (_, source) = try await finished(r)
-        let big = try member(r, "Cloud Big", model: cloudKey, work: "chat")
-        let b = r.backend
-        let preview = try b.roomHandOffPreview(projectId: r.pid, taskId: source.id, to: big.id, title: "Review the draft", detail: "Check tone")
-        XCTAssertTrue(preview.leavesThisMac); XCTAssertEqual(preview.provider, host)
-        let state = try b.roomHandOff(projectId: r.pid, taskId: source.id, to: big.id, title: preview.title, detail: preview.detail, digest: preview.digest)
-        let handed = try XCTUnwrap(state.tasks.last)
-        let before = r.fixture.requests.count
-        try await start(r, handed.id)
-        let done = try task(r, handed.id)
-        XCTAssertEqual(done.status, .review); XCTAssertEqual(done.result, "Cloud answer")
-        let sent = r.fixture.requests.list.suffix(from: before).filter { $0.url?.host == host }
-        XCTAssertEqual(sent.count, 1)
-        let body = try JSONValue.parse(try XCTUnwrap(sent.first?.httpBody))
-        let messages = body["messages"]?.array ?? []
-        // What the cloud model was sent as the user's words is exactly the previewed text, once.
-        XCTAssertEqual(messages.filter { $0["role"]?.string == "user" }.compactMap { $0["content"]?.string }, [preview.text])
-        let everything = body.text()
-        for secret in ["ORIGINAL-SECRET-DETAIL", "Draft notes", vaultCore, vaultNote, "Vault-Secret-Alpha", "Vault-Secret-Beta"] {
-            XCTAssertFalse(everything.contains(secret), "\(secret) reached the cloud request")
-        }
-        XCTAssertFalse(messages.contains { $0["role"]?.string == "assistant" })
-        // A new conversation, not the local member's.
-        XCTAssertNotEqual(done.threadId, source.threadId)
-        let thread = try XCTUnwrap(b.history.get(try XCTUnwrap(done.threadId)))
-        XCTAssertEqual(thread["messages"]?.array?.count, 2); XCTAssertEqual(thread["privacy"], "cloud")
-        XCTAssertEqual(b.history.get(try XCTUnwrap(source.threadId))?["privacy"], "local")
+        await fail({ _ = try await self.addCloudModel(r.backend) }, contains: localOnlyNotice)
+        XCTAssertEqual(try r.backend.configStore.read().model.source, "gguf")
+        XCTAssertTrue(r.fixture.requests.list.isEmpty)
     }
 
     func testACloudResultCanGoToALocalMemberThroughTheSameCall() async throws {
         let r = try await rig()
-        let cloudKey = try await addCloudModel(r.backend)
-        _ = try await r.backend.switchTo(key: r.localKey)
-        let big = try member(r, "Cloud Big", model: cloudKey, work: "chat")
-        let ornith = try member(r, "Ornith", model: r.localKey, work: "chat")
-        let t = try addTask(r, "Plan", to: big.id)
-        try await start(r, t.id)
-        let preview = try r.backend.roomHandOffPreview(projectId: r.pid, taskId: t.id, to: ornith.id)
-        XCTAssertFalse(preview.leavesThisMac)
-        XCTAssertEqual(preview.text, "Plan\n\nResult from Cloud Big:\nCloud answer")
-        let handed = try XCTUnwrap(try r.backend.roomHandOff(projectId: r.pid, taskId: t.id, to: ornith.id, title: preview.title, detail: preview.detail, digest: preview.digest).tasks.last)
-        try await start(r, handed.id)
-        let done = try task(r, handed.id)
-        XCTAssertEqual(done.status, .review)
-        XCTAssertEqual(r.backend.history.get(try XCTUnwrap(done.threadId))?["privacy"], "local")
+        await fail({ _ = try await self.addCloudModel(r.backend) }, contains: localOnlyNotice)
+        XCTAssertEqual(try r.backend.configStore.read().model.source, "gguf")
+        XCTAssertTrue(r.fixture.requests.list.isEmpty)
     }
+
 }

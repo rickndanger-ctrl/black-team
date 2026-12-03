@@ -20,23 +20,23 @@ struct CampMain: View {
             PageScroll {
                 VStack(alignment: .leading, spacing: 0) {
                     header
-                    if model.cloudSelected {
-                        DailyPill(text: "Cloud \u{00B7} \(model.cloud.provider)", live: true, ink: theme.warn).padding(.bottom, 14)
-                    } else {
-                        DailyPill(text: connectedPrivately ? "Connected privately" : "On this computer", live: true, ink: theme.ok).padding(.bottom, 14)
-                    }
+                    DailyPill(text: "Local Only · Private", live: true, ink: theme.ok).padding(.bottom, 14)
                     Banners(model: model, camp: true)
                     JobNotice(model: model)
                     if let approval = model.status?.job?.approval { DecisionCard(model: model, approval: approval) }
                     page
                 }
             }
+            .sheet(isPresented: $model.showConfig) { ConfigSheet(model: model) }
         }
     }
 
     @ViewBuilder private var header: some View {
         switch model.campPage {
         case .chat: PageMark(model: model).padding(.bottom, 20)
+        case .models: title("Models", "Connect, find, and download local models.")
+        case .harnesses: title("Harnesses", "Work with your local model.")
+        case .settings: title("Settings", "Configure your local workspace.")
         case .room: title("Room", "Give your team a goal. Agents plan it, do it, check it and report back.")
         case .memory: title("Memory", "The Black Team vault: what your local models remember. It never leaves this computer.")
         case .plugins: title("Tools & workspace", "Choose what Camp can use on your next agent turn.")
@@ -52,6 +52,21 @@ struct CampMain: View {
     @ViewBuilder private var page: some View {
         switch model.campPage {
         case .chat: ChatPage(model: model)
+        case .models:
+            ModelSection(model: model)
+            ModelListPanel(model: model)
+            FoundModelsPanel(model: model, finder: model.finder)
+            StarterPanel(model: model, starter: model.starter).onAppear { model.starter.load(model.backend) }
+            ModelSetupForm(model: model, settings: true)
+        case .harnesses:
+            HarnessSection(model: model)
+            ForEach([("claude", "Claude Code (Local)"), ("codex", "Codex (Local)"), ("dsh", "DeepSeek (Local)")], id: \.0) { id, name in
+                if !(model.installed?.apps ?? []).contains(where: { $0.id == id && $0.preset }) {
+                    CardText("\(name) — not found on this Mac.")
+                }
+            }
+            LaunchBar(model: model)
+        case .settings: PluginsPage(model: model)
         case .room: RoomPage(model: model, room: model.room)
         case .memory: MemoryPage(model: model)
         case .plugins: PluginsPage(model: model)
@@ -84,8 +99,6 @@ struct PageMark: View {
         return Button { if !lit { model.startChat(kind) } } label: {
             IconView(icon, size: 30, stroke: 1.5)
                 .foregroundStyle(lit ? theme.accent : theme.muted)
-                .shadow(color: lit ? theme.ring : .clear, radius: 3.5)
-                .shadow(color: lit ? theme.ring : .clear, radius: 8)
                 .frame(width: 46, height: 46)
                 .opacity(lit ? 1 : (model.locked ? 0.25 : 0.55))
                 .contentShape(Rectangle())

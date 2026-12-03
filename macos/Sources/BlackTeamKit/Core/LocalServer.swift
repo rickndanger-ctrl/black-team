@@ -165,10 +165,19 @@ public func localEndpoint(_ value: String) throws -> String {
     guard let parts = URLComponents(string: value), let scheme = parts.scheme else {
         throw BlackTeamError("Enter a local server URL such as http://127.0.0.1:11434/v1.")
     }
-    guard scheme.lowercased() == "http", let host = parts.host?.lowercased(), ["localhost", "127.0.0.1", "[::1]", "::1"].contains(host),
+    let host = parts.host?.lowercased() ?? ""
+    let octets = host.split(separator: ".", omittingEmptySubsequences: false)
+    let ip = octets.compactMap { part -> Int? in
+        guard !part.isEmpty, part.allSatisfy({ $0.isASCII && $0.isNumber }),
+              (part.count == 1 || part.first != "0"), let n = Int(part), n <= 255 else { return nil }
+        return n
+    }
+    let privateIPv4 = ip.count == 4 && (ip[0] == 127 || ip[0] == 10 || (ip[0] == 192 && ip[1] == 168)
+        || (ip[0] == 172 && (16...31).contains(ip[1])) || (ip[0] == 100 && (64...127).contains(ip[1])))
+    guard scheme.lowercased() == "http", (["localhost", "[::1]", "::1"].contains(host) || privateIPv4),
           let port = parts.port, port != 80, ["/v1", "/v1/"].contains(parts.path),
           parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil else {
-        throw BlackTeamError("Use a loopback HTTP address with a port and /v1 (localhost, 127.0.0.1, or [::1]).")
+        throw BlackTeamError("Use a loopback or private LAN HTTP address with a port and /v1.")
     }
     // Avoid DNS resolution for the common localhost spelling.
     let name = host == "localhost" ? "127.0.0.1" : host.contains(":") ? "[::1]" : host

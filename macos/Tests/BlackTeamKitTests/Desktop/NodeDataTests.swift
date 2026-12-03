@@ -30,7 +30,17 @@ final class NodeFixture {
             text = text.replacingOccurrences(of: "@ROOT@", with: root)
             try text.write(toFile: file, atomically: false, encoding: .utf8)
         }
-        expected = try XCTUnwrap(try JSONValue.parse(Data(contentsOf: URL(fileURLWithPath: root + "/expected.json"))).object)
+        // The original generated config and random phone key are ignored by git. Recreate
+        // deterministic equivalents in the temporary copy, never in the checked-in fixture.
+        let config: JSONValue = ["model": ["source": "server", "endpoint": "http://127.0.0.1:18081/v1", "id": "ornith-1.5-ünï", "name": "Ornith 1.5 ünï", "context": 32768, "threads": 6], "workspace": .string(ws), "phone": ["enabled": true, "hostname": "bt-laptop.tail1234.ts.net", "owner": "rïck@example.com"], "cloudProfiles": []]
+        try Data(config.text().utf8).write(to: URL(fileURLWithPath: data + "/config.json"))
+        try Data(String(repeating: "01", count: 32).utf8).write(to: URL(fileURLWithPath: data + "/phone.key"))
+        var values = try XCTUnwrap(try JSONValue.parse(Data(contentsOf: URL(fileURLWithPath: root + "/expected.json"))).object)
+        var phone = values["phone"]!.object!
+        phone["pair"] = "8b1484ec7db75ac1626f5d6bbca6b7b7e7aa765079e099fe4ba689eb8fdd4097"
+        phone["session"] = "ecf23a03fdd25c95f74c59e218023636e57e19131416b0714ff87f7f39b02fa2"
+        values["phone"] = .object(phone)
+        expected = values
         test.addTeardownBlock { try? FileManager.default.removeItem(atPath: folder) }
     }
 

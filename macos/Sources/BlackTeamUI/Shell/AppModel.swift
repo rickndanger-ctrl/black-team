@@ -4,7 +4,7 @@ import BlackTeamKit
 
 /// The two windows: the Command center ("Black Team") and Camp ("Black Team Camp").
 public enum CommandPage: String { case overview, diagnostics }
-public enum CampPage: String { case chat, room, memory, plugins, dsh, servers }
+public enum CampPage: String { case chat, models, harnesses, settings, room, memory, plugins, dsh, servers }
 
 /// One line of "Recent activity": a launch or a model start or stop in this session.
 struct ActivityEvent: Equatable, Identifiable {

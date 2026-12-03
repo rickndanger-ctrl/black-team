@@ -211,6 +211,26 @@ final class RuntimeInstallerTests: XCTestCase {
         XCTAssertNil(RuntimeInstaller.selectRelease(from: onlyVariants, architecture: .x64, platform: .ubuntu))
     }
 
+    func testLinuxGPUSelectionAndCPUFallback() {
+        let names = ["llama-b9-bin-ubuntu-cuda-12.8-x64.tar.gz", "llama-b9-bin-ubuntu-vulkan-x64.tar.gz", "llama-b9-bin-ubuntu-rocm-6.3-x64.tar.gz", "llama-b9-bin-ubuntu-x64.tar.gz"]
+        let data = Data(release("b9", assets: names).utf8)
+        for gpu in [RuntimeGPU.cuda, .vulkan, .rocm] {
+            XCTAssertTrue(RuntimeInstaller.selectRelease(from: data, architecture: .x64, platform: .ubuntu, gpu: gpu)?.asset.name.contains("-\(gpu.rawValue)-") == true)
+        }
+        let cpu = Data(release("b9", assets: [names[3]]).utf8)
+        XCTAssertEqual(RuntimeInstaller.selectRelease(from: cpu, architecture: .x64, platform: .ubuntu, gpu: .cuda)?.asset.name, names[3])
+    }
+
+    func testInstallRejectsDigestMismatchBeforeExtraction() async throws {
+        let fake = FakeDownloader(archive: try makeArchive(tag: "b8"))
+        let installer = RuntimeInstaller(dataFolder: folder.appendingPathComponent("data"), downloader: fake)
+        var chosen = release("b8")
+        chosen.asset.sha256 = String(repeating: "0", count: 64)
+        do { _ = try await installer.install(chosen); XCTFail("expected checksum rejection") }
+        catch let error as BlackTeamError { XCTAssertTrue(error.message.contains("checksum")) }
+        XCTAssertNil(installer.installedRuntime())
+    }
+
     func testQuarantineAttributeIsCleared() throws {
         #if os(Linux)
         throw XCTSkip("There is no download-quarantine attribute on Linux")

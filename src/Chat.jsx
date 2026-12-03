@@ -152,15 +152,12 @@ export function Chat({status, thread, threadId, connection, onSend, onCancel, on
     <div className="chat-controls">
       <label htmlFor="response-mode" className="eyebrow">THINKING</label><select id="response-mode" title="How much the model thinks before answering. Fast turns thinking off; each level after it thinks longer and may reply at more length." value={mode} onChange={event => {saveDraft({mode:event.target.value});setMode(event.target.value);}} disabled={busy}><option value="fast">Fast</option><option value="balanced">Balanced</option><option value="deep">Deep</option><option value="extended">Extended</option></select>
       {project&&<span className="project-chip"><Icon name="folder" size={13}/>{project.name}{!threadId&&<button type="button" aria-label="Leave project" title="Leave project" onClick={onLeaveProject}>×</button>}</span>}
-      {desktop && (!threadId || boundAgent) && kind === 'agent' && <AgentPicker agents={status.agents} value={agentEngine} disabled={busy || Boolean(boundAgent)} onChange={value => {setAgentChoice(value); saveDraft({agent: value});}}/>}
-      {agentEngine && desktop && <PermissionPicker engine={agentEngine} value={shownPermission} disabled={busy} onChange={value => {setPermission(value); saveDraft({permission: value});}}/>}
-      <PrivacyTag leaves={leaves} provider={leaveProvider}/>
-      <CloudUsage thread={thread}/>
+      <span>Local Only · Private</span>
+
       <SpeedMeter meter={meter}/>
       <ModelSwitch models={status.models} name={modelName} disabled={busy} onSwitch={onSwitchModel}/>
-      {agentEngine && desktop && <VersionLine engine={agentEngine}/>}
     </div>
-    {desktop && project && <ProjectCloud project={project} busy={busy} onNotice={onNotice} onError={onError}/>}
+
     {desktop && kind === 'agent' && !agentEngine && thread?.engine !== 'hermes' && <RunBar status={status} thread={thread} threadId={threadId} available={available} onContinue={() => deliver('Continue.', {}, false)} onError={onError} onNotice={onNotice}/>}
     {!status.setupComplete ? <div className="notice"><p>{desktop?'Connect a model to start.':'Connect a model in Black Team on your computer first.'}</p>{desktop&&<button className="secondary" onClick={()=>onSetup('model')}>Connect a model</button>}</div> : !status.runtime?.ready && !agentEngine && <div className="notice"><p>{status.runtime?.state === 'starting' ? (status.config?.model?.source === 'server' ? 'Connecting to your local server. It will be ready when the connection finishes.' : 'Your model is starting. It will be ready when it finishes loading.') : 'Send a message to start or connect your configured local model.'}</p></div>}
     <div className="conversation" role="log" aria-label="Conversation" aria-live="off">
@@ -169,7 +166,7 @@ export function Chat({status, thread, threadId, connection, onSend, onCancel, on
       <div ref={endRef}/>
     </div>
     {activity && !thread?.messages?.at(-1)?.context && <ContextReport report={status.job?.context}/>}
-    {desktop && check?.outcome === 'startsCloud' && !threadId && <CloudNotice check={check}/>}
+
     {askedStop && <StopCard approval={askedStop} busy={stopping} sends={Boolean(stopWait)} onApprove={approveStop} onCancel={cancelStop}/>}
     {card && <PrivacyCard card={card} busy={sending} canConvert={Boolean(card.threadId)} onStartNew={cardAction.startNew} onSwitch={cardAction.switchBack} onConvert={cardAction.convert} onConfirm={cardAction.confirm} onClose={cardAction.close}/>}
     {status.job?.approval&&status.job.threadId===threadId&&<section className="notice approval-card" role="status"><div><strong>Your decision</strong><p>{status.job.approval.description}</p><pre>{status.job.approval.command}</pre><div className="button-row"><button className="primary" disabled={sending} onClick={()=>onApproval('once')}>Approve once</button><button className="secondary" disabled={sending} onClick={()=>onApproval('deny')}>Deny</button></div></div></section>}

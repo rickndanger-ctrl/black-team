@@ -604,7 +604,8 @@ public final class Backend: @unchecked Sendable {
         urlRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
         for (name, value) in headers { urlRequest.setValue(value, forHTTPHeaderField: name) }
         urlRequest.httpBody = Data(JSONValue.object(body).text().utf8)
-        let (response, lines) = try await stream(urlRequest)
+        _ = try localEndpoint(endpoint)
+        let (response, lines) = try await localStreamWithRetry(urlRequest, fetch: stream, signal: signal)
         if !(200..<300).contains(response.statusCode) {
             let sawImages = (thread["messages"]?.array ?? []).contains { !($0["images"]?.array ?? []).isEmpty }
             throw BlackTeamError("Local model request failed (\(response.statusCode)). " + (sawImages ? ImageRules.visionRequired : "Check your model and context settings."))
