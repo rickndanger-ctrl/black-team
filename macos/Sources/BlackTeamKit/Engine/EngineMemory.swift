@@ -71,7 +71,7 @@ extension Engine {
     /// What a scheduled run ends with when its question was not answered in time (Service/Scheduler.swift reads it back).
     public static let notApprovedMessage = "Not approved: nobody answered the question in time, so the task was stopped."
     public static let MIN_CONTEXT = 8192
-    static let OUTPUT_TOKENS: [String: Int] = ["fast": 2048, "balanced": 4096, "deep": 6144, "extended": 8192]
+    static let OUTPUT_TOKENS: [String: Int] = ["fast": 4096, "balanced": 6144, "deep": 8192, "extended": 12288]
     static let CHARS_PER_TOKEN = 3.5
 
     /// The system prompt. The sentences are the Linux app's, word for word.

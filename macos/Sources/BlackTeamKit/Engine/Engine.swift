@@ -378,7 +378,8 @@ public final class Engine: @unchecked Sendable {
                 : JobMeter(read: EText.round(memory.readSpeed), write: EText.round(memory.writeSpeed), used: used, budget: limits.working, window: contextWindow, trims: memory.trims)
         }
         gauge(memory.promptTokens)
-        let maxTokens = min(Engine.OUTPUT_TOKENS[mode] ?? 4096, contextWindow / 4)
+        let maxTokens = min(Engine.OUTPUT_TOKENS[mode] ?? 6144, contextWindow / 2)
+        var toolJsonRecoveries = 0
         var finalText = "", unfinished = "", stuck = ""
         var loopGuard = LoopGuard()
         var reviewing = false, changed = false
@@ -474,6 +475,16 @@ public final class Engine: @unchecked Sendable {
                     if let failure = error as? ModelRequestError, failure.overflow, Engine.trim(&memory, limits.working / 2) {
                         memory.promptTokens = 0; memory.counted = 0
                         note("Context", "The model reported its window was full. Trimmed further and retried.")
+                        continue
+                    }
+                    // Recover automatically if llama-server rejects truncated or malformed tool-call JSON.
+                    if let failure = error as? ModelRequestError,
+                       failure.status == 500,
+                       failure.detail.lowercased().contains("parse tool call"),
+                       toolJsonRecoveries < 2 {
+                        toolJsonRecoveries += 1
+                        memory.messages.append(["role": "user", "content": "Your previous tool call JSON was truncated or malformed. Write smaller files or split edits into concise steps and try again."])
+                        note("Recovery", "Tool call JSON was malformed or clipped; retrying with smaller-chunk guidance.")
                         continue
                     }
                     throw error
