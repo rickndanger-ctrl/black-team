@@ -417,8 +417,7 @@ public final class AppModel: ObservableObject {
     @Published private(set) var skipRoutineApprovals = false
     func loadSkipRoutineApprovals() { skipRoutineApprovals = backend.skipRoutineApprovals }
     func setSkipRoutineApprovals(_ on: Bool) {
-        do { try backend.setSkipRoutineApprovals(on); skipRoutineApprovals = backend.skipRoutineApprovals }
-        catch { self.error = plainMessage(error) }
+        backend.setSkipRoutineApprovals(on); skipRoutineApprovals = backend.skipRoutineApprovals
     }
 
     /// Changes the permission for the next message: the open conversation's, or the default for the new one's agent.

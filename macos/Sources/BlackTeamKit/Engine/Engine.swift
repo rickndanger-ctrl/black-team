@@ -105,11 +105,14 @@ public final class Engine: @unchecked Sendable {
     private let cloudRules: CloudRules
     private let skillStore: SkillStore?
     let codeSettings: CodeSettingsStore
+    let approvals: ApprovalSwitch
 
     /// graph: returns the graphify executable when one is installed, so Code can ask a map of the workspace.
     public init(stateDir: String, vault: Memory? = nil, fetch: @escaping HTTPStreamFetch = LocalHTTP.stream,
                 now: @escaping @Sendable () -> Date = { Date() }, graph: @escaping @Sendable () -> String = { "" },
-                home: String = NSHomeDirectory(), useRtk: Bool = true, cloud: CloudRules = .standard, skills: SkillStore? = nil) throws {
+                home: String = NSHomeDirectory(), useRtk: Bool = true, cloud: CloudRules = .standard, skills: SkillStore? = nil,
+                approvals: ApprovalSwitch = ApprovalSwitch()) throws {
+        self.approvals = approvals
         self.skillStore = skills; self.codeSettings = skills?.settings ?? CodeSettingsStore(dataFolder: stateDir)
         self.stateDir = stateDir; self.vault = vault; self.fetch = fetch; self.now = now; self.graph = graph; self.home = home; self.useRtk = useRtk
         self.cloudRules = cloud
@@ -303,7 +306,7 @@ public final class Engine: @unchecked Sendable {
         let personalTools = PersonalTools()
         let tools = try Tools(workspace: workspace, artifacts: artifacts, undoDir: undoDir, home: home, deny: [stateDir], limit: { resultLimit.value }, ask: ask,
                               signal: stop, useRtk: useRtk, graph: mapper, graphDir: mapper.isEmpty ? "" : stateDir + "/graphs", unattended: unattended?.permission, browserReadOnly: readOnly,
-                              skipRoutineApprovals: { settingsStore.global().skipRoutineApprovals })
+                              skipRoutineApprovals: { [approvals] in approvals.skipRoutine })
         // The todo list belongs to the tools; a saved one is put back through the todo tool.
         if !memory.todo.isEmpty { _ = await tools.call("todo", ["items": .array(memory.todo.map { ["text": .string($0.text), "done": .bool($0.done)] })]) }
         guard let messages = threadValue["messages"]?.array, messages.count >= 2, let request = messages[messages.count - 2]["content"]?.string else {

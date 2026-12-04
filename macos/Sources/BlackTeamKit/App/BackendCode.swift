@@ -56,17 +56,16 @@ extension Backend {
             "check": .bool(effective.check), "summarize": .bool(effective.summarize),
             "defaults": ["tokenCeiling": .number(Double(all.tokenCeiling)), "moneyCeiling": .number(all.moneyCeiling)],
             "saveSkillsWithoutAsking": .bool(all.saveSkillsWithoutAsking), "projectSkillsWritable": .bool(all.projectSkillsWritable),
-            "skipRoutineApprovals": .bool(all.skipRoutineApprovals),
         ]
         view["own"] = ["check": mine.check.map { .bool($0) } ?? .null, "summarize": mine.summarize.map { .bool($0) } ?? .null]
         return .object(view)
     }
 
-    /// "Skip routine approvals": set from the app's own Settings page only. It is deliberately not among the settings the
-    /// local web routes can change, so a command the model runs cannot switch it on.
-    public var skipRoutineApprovals: Bool { codeSettings.global().skipRoutineApprovals }
-    public func setSkipRoutineApprovals(_ on: Bool) throws {
-        try codeSettings.updateGlobal { $0.skipRoutineApprovals = on }
+    /// "Skip routine approvals": set from the app's own window only and kept in memory. No web route and no file sets it,
+    /// so a command the model runs cannot switch it on, and it is off again after the app restarts.
+    public var skipRoutineApprovals: Bool { routineApprovals.skipRoutine }
+    public func setSkipRoutineApprovals(_ on: Bool) {
+        routineApprovals.skipRoutine = on
         changed()
     }
 

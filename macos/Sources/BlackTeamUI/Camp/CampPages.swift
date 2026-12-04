@@ -117,8 +117,8 @@ struct PluginsPage: View {
                 Toggle("Skip approval cards for routine terminal commands", isOn: Binding(
                     get: { model.skipRoutineApprovals }, set: { model.setSkipRoutineApprovals($0) }))
                     .toggleStyle(.switch).padding(.top, 14)
-                CardText("On: installs, downloads, moving files and similar everyday commands run without a card, and each one is marked \u{201C}not asked\u{201D} in the conversation. Meant for small jobs; switch it off again afterwards.")
-                CardText("Always asks, on or off: deleting or wiping (rm, dd), admin rights (sudo), shutting down, reaching another computer (ssh, scp, rsync), git push and history rewrites, timers (crontab, launchctl), anything piped into a shell, secret files, sending mail or texts, adding calendar events, clicking or typing in other apps, and every scheduled run.").padding(.bottom, 10)
+                CardText("On: installs, downloads, moving files and similar everyday commands run without a card, and each one is marked \u{201C}not asked\u{201D} in the conversation. Meant for small jobs: it switches itself off whenever Black Team restarts.")
+                CardText("Always asks, on or off: deleting or wiping (rm, dd), admin rights (sudo), shutting down, reaching another computer (ssh, scp, rsync), git push and history rewrites, timers and login items (crontab, launchctl), uploading with curl, npx, docker run, anything piped into a shell, secret files, sending mail or texts, adding calendar events, clicking or typing in other apps, and every scheduled run.").padding(.bottom, 10)
             }
             .onAppear { model.loadSkipRoutineApprovals() }
             WorkCard(label: "WORKSPACE", title: "Where your agent works") {

@@ -40,6 +40,8 @@ public final class Backend: @unchecked Sendable {
     public let images: ImageStore
     let runtime: BackendRuntime
     let engine: CodeEngine?
+    /// The owner's "skip routine approvals" switch, shared with the engine. Memory only; see `ApprovalSwitch`.
+    let routineApprovals = ApprovalSwitch()
     let fetch: HTTPFetch
     let stream: HTTPStreamFetch
     let planner: ContextPlanning
@@ -172,7 +174,7 @@ public final class Backend: @unchecked Sendable {
         }, memoryGuard: MemoryGuard(), tuning: tunedLaunch(store: tuningStore))
         tuneTrial = { scratch, startupMs in ModelRuntime(configStore: scratch, fetch: fetch, startupTimeoutMs: startupMs, launchGuard: localGuard) }
         runtime = backendRuntime
-        engine = try customEngine ?? Engine(stateDir: dataFolder, vault: memory, fetch: stream, graph: { cache.get().graph }, cloud: cloud, skills: SkillStore(dataFolder: dataFolder))
+        engine = try customEngine ?? Engine(stateDir: dataFolder, vault: memory, fetch: stream, graph: { cache.get().graph }, cloud: cloud, skills: SkillStore(dataFolder: dataFolder), approvals: routineApprovals)
         self.fetch = fetch
         self.stream = stream
         planner = contextPlanner ?? { messages, context, mode, endpoint, headers, signal in

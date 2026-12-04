@@ -98,8 +98,23 @@ public final class Tools: @unchecked Sendable {
     // history, or pipes something into a shell or an interpreter.
     public static let ALWAYS_ASK = JSPattern(#"(^|[;&|`(\s"'])(sudo|su|rm|rmdir|dd|mkfs|shred|truncate|shutdown|reboot|crontab|launchctl|ssh|scp|sftp|rsync|nc|ncat|telnet|git\s+(push|reset|clean|rebase|checkout\s+--|restore|stash\s+drop|branch\s+-D))(\s|"|'|\z)|\s-delete(\s|\z)|\|\s*(sudo\s+)?(sh|bash|zsh|fish|python3?|node|perl|ruby|osascript)(\s|\z)"#)
 
+    // Also kept behind a card: sending data out with curl or wget, running a package straight off the internet (npx),
+    // starting or entering a container, and writing where macOS or the shell picks things up at login.
+    static let ALWAYS_ASK_MORE = JSPattern(#"(^|[;&|`(\s"'])(curl|wget)\s([^|;&]*\s)?(-T|-d|-F|--data[\w-]*|--form[\w-]*|--upload-file|--post-data|--post-file|--body-data|--body-file)(\s|=|\z)|(^|[;&|`(\s"'])(npx|docker\s+(run|exec)|podman\s+(run|exec))(\s|\z)|LaunchAgents|LaunchDaemons|\.(zshrc|zshenv|zprofile|zlogin|bashrc|bash_profile|profile)(\s|"|'|;|\z)"#)
+
+    // System and dot-folder paths (the path part of RISKY): a command that names one always asks.
+    static let ASK_PATHS = JSPattern(#"(^|\s|"|'|=|<|>)(\/etc\/|\/usr\/|\/boot\/|\/var\/|\/Library\/|~\/\.|\$HOME\/\.|~\/Library\/)|(^|[\s\/"'=])\.(config|local|ssh|gnupg|aws|kube|docker|pki|netrc|npmrc)(\/|\s|"|'|\z)"#)
+    static let FETCHER = JSPattern(#"(^|[;&|`(\s"'\/])(curl|wget)(\s|\z)"#)
+    // A shell or interpreter named anywhere, by bare name or path (`/bin/sh`, `env sh`), or a command substitution.
+    static let RUNS_CODE = JSPattern(#"(^|[;&|`(\s"'\/])(sh|bash|zsh|fish|dash|ksh|python[\d.]*|node|deno|bun|perl|ruby|php|osascript|swift|env|command|exec|eval|source|xargs|chmod)(\s|\z)|\$\(|<\(|`|(^|[;&|\s])\.\s"#)
+
     /// True when this command keeps its approval card even with "skip routine approvals" on.
-    public static func alwaysAsks(_ command: String) -> Bool { ALWAYS_ASK.test(command) || SECRET.test(command) || SECRET_WORD.test(command) }
+    public static func alwaysAsks(_ command: String) -> Bool {
+        if ALWAYS_ASK.test(command) || ALWAYS_ASK_MORE.test(command) || ASK_PATHS.test(command) { return true }
+        if SECRET.test(command) || SECRET_WORD.test(command) { return true }
+        // A download is routine only on its own: fetched and then run in the same command is not.
+        return FETCHER.test(command) && RUNS_CODE.test(command)
+    }
     // A secret file named anywhere in a command (SECRET above is written for a single path, so it misses `cat .env`).
     static let SECRET_WORD = JSPattern(#"(^|[\s\/"'=<>])(\.ssh|\.gnupg|\.aws|\.netrc|\.env(\.[\w.-]+)?|id_(rsa|dsa|ecdsa|ed25519)[\w.-]*|[\w.-]+\.(key|pem)|credentials(\.[\w.-]+)?|auth\.json)(\s|\/|"|'|;|\z)"#, caseInsensitive: true)
 

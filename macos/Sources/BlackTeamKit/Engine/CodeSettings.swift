@@ -4,6 +4,22 @@ import Foundation
 // cloud models and what skills may do. Kept in the data folder as plain JSON (`code-settings.json`), with a small file per
 // conversation (`code/<conversation id>.json`) for the choices made for that conversation alone.
 
+/// The owner's "skip routine approvals" switch. It lives only in the app's memory: nothing on disk turns it on, so a
+/// command the model runs cannot flip it, and it is off again every time the app starts.
+///
+/// On: routine terminal commands (installs, downloads, moving files) run without an approval card. Commands that delete,
+/// use admin rights, reach another computer, publish with git or touch secrets still ask, and so does everything else
+/// that asks today (sending mail and texts, desktop control, scheduled runs).
+public final class ApprovalSwitch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var on = false
+    public init() {}
+    public var skipRoutine: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return on }
+        set { lock.lock(); on = newValue; lock.unlock() }
+    }
+}
+
 /// Choices that apply to every Code conversation unless a conversation overrides them.
 public struct CodeGlobalSettings: Equatable, Sendable {
     /// Most tokens (read plus written) one conversation may use. 0 means no limit.
@@ -17,10 +33,6 @@ public struct CodeGlobalSettings: Equatable, Sendable {
     public var saveSkillsWithoutAsking = false
     /// The model may save skills into the project's own `skills/` folder.
     public var projectSkillsWritable = false
-    /// Routine terminal commands (installs, downloads, moving files) run without an approval card. Commands that delete,
-    /// use admin rights, reach another computer, publish with git or touch secrets still ask, and so does everything else
-    /// that asks today (sending mail and texts, desktop control, scheduled runs). Off unless the person turns it on.
-    public var skipRoutineApprovals = false
     /// Skills the person turned off, by name.
     public var skillsOff: [String] = []
     /// Prices per million tokens, by `service/model`. Nothing is built in.
@@ -33,7 +45,6 @@ public struct CodeGlobalSettings: Equatable, Sendable {
         var object: [String: JSONValue] = [
             "tokenCeiling": .number(Double(tokenCeiling)), "moneyCeiling": .number(moneyCeiling),
             "saveSkillsWithoutAsking": .bool(saveSkillsWithoutAsking), "projectSkillsWritable": .bool(projectSkillsWritable),
-            "skipRoutineApprovals": .bool(skipRoutineApprovals),
             "skillsOff": .array(skillsOff.map { .string($0) }),
             "prices": .object(prices.mapValues { $0.json }),
         ]
@@ -48,7 +59,6 @@ public struct CodeGlobalSettings: Equatable, Sendable {
         check = json?["check"]?.bool; summarize = json?["summarize"]?.bool
         saveSkillsWithoutAsking = json?["saveSkillsWithoutAsking"]?.bool == true
         projectSkillsWritable = json?["projectSkillsWritable"]?.bool == true
-        skipRoutineApprovals = json?["skipRoutineApprovals"]?.bool == true
         skillsOff = (json?["skillsOff"]?.array ?? []).compactMap(\.string)
         for (key, value) in json?["prices"]?.object ?? [:] { if let price = ModelPrice(json: value) { prices[key] = price } }
     }
