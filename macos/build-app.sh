@@ -46,6 +46,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSBonjourServices</key><array><string>_blackteam-rpc._tcp</string></array>
   <key>NSMicrophoneUsageDescription</key><string>Black Team uses your microphone for voice dictation in the chat box.</string>
   <key>NSSpeechRecognitionUsageDescription</key><string>Black Team uses Apple Speech Recognition to transcribe your voice directly into the chat box.</string>
+  <key>NSAppleEventsUsageDescription</key><string>Black Team Personal mode uses macOS Automation to read Mail, Calendar, and Reminders and create email drafts locally on your Mac.</string>
+  <key>NSCalendarsFullAccessUsageDescription</key><string>Black Team Personal mode reads your upcoming Calendar events locally on your Mac.</string>
+  <key>NSRemindersFullAccessUsageDescription</key><string>Black Team Personal mode reads and adds Reminders locally on your Mac.</string>
 </dict></plist>
 PLIST
 ICONSET="$(mktemp -d)/AppIcon.iconset"
