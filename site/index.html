@@ -12,6 +12,7 @@
   <meta property="og:description" content="100% local-only. A fast, private model harness for Mac and Linux. Alpha software.">
   <meta property="og:image" content="https://blackteamagent.com/black-team-logo.png">
   <meta property="og:url" content="https://blackteamagent.com/">
+  <meta name="theme-color" content="#000000">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="black-team-192.png" type="image/png" sizes="192x192">
   <link rel="apple-touch-icon" href="black-team-180.png" sizes="180x180">
@@ -23,10 +24,11 @@
 
 <header class="top">
   <nav class="nav" aria-label="Main">
-    <a class="brand" href="#top" aria-label="Black Team Agent, top of page"><img src="black-team-mark.png" width="28" height="28" alt=""><span>Black Team <span class="dim">Agent</span></span></a>
+    <a class="brand" href="#top" aria-label="Black Team Agent, top of page"><span class="wordmark"><span class="slash">/</span>blackteam</span></a>
     <div class="nav-links">
       <a href="#watch">Watch</a>
       <a href="#what">What it does</a>
+      <a href="#next">What's next</a>
       <a href="#privacy">Privacy</a>
       <a href="#install">Install</a>
       <a href="#screens">Screens</a>
@@ -37,9 +39,10 @@
 <main id="main">
 
 <section class="hero" id="top" aria-labelledby="hero-title">
-  <img class="hero-logo" src="black-team-logo.png" width="2048" height="768" alt="Black Team">
-  <h1 id="hero-title" class="sr-only">Black Team Agent</h1>
-  <p class="tagline"><span class="status"><span class="status-dot" aria-hidden="true"></span> Local Only</span> &middot; Private AI. Total control.</p>
+  <img class="hero-mascot" src="img/mascot.png" width="380" height="340" alt="The Black Team mascot, dressed as a ghost">
+  <h1 id="hero-title"><span class="wordmark"><span class="slash">/</span>blackteam</span><span class="sr-only"> Black Team Agent</span></h1>
+  <p class="tagline">Private AI. Total control.</p>
+  <p class="status-line"><span class="status"><span class="status-dot" aria-hidden="true"></span> Local only</span></p>
   <p class="lede">Black Team Agent is a 100% local-only model harness for Mac and Linux. It finds the GGUF models already on your computer, downloads GPU-aware llama.cpp runtimes with SHA-256 verification, and tunes launch settings to your hardware &mdash; then runs that model inside Black Team's own coding harness, or points your installed Claude Code, Codex or DeepSeek CLI straight at it. No cloud agents, no accounts, no inference leaving your machine.</p>
 
   <div class="downloads">
@@ -56,7 +59,7 @@
 
 <section class="block" id="watch" aria-labelledby="watch-title">
   <h2 id="watch-title">See it work</h2>
-  <p class="lead-in">72 seconds, no sound. Every run on screen is real: finding a local model, a chat, and a coding task, all running on-device. Sped-up parts say so on screen.</p>
+  <p class="lead-in">Recorded on an earlier build, before the new look. 72 seconds, no sound. Every run on screen is real: finding a local model, a chat, and a coding task, all running on-device. Sped-up parts say so on screen.</p>
   <video class="film" controls preload="none" playsinline poster="video/poster.jpg" width="1920" height="1080" aria-label="Black Team Agent in 72 seconds">
     <source src="video/black-team-agent.mp4" type="video/mp4">
     <a href="video/black-team-agent.mp4">Download the video (MP4, 7 MB)</a>
@@ -67,8 +70,8 @@
 <section class="block surface" id="what" aria-labelledby="what-title">
   <h2 id="what-title">What it does</h2>
   <figure class="showcase">
-    <img src="img/mac-local-chat.png" width="1600" height="1000" loading="lazy" alt="Black Team on Mac: the four-tab workspace, with Chat open and a local model answering on-device">
-    <figcaption>The Mac app's four-tab workspace: Chat, Models, Harnesses, Settings.</figcaption>
+    <img src="img/mac-chat.png" width="1456" height="739" loading="lazy" alt="Black Team on Mac in the Ghost theme: the sidebar with projects and conversations, and an empty chat with the mascot asking how it can help">
+    <figcaption>The Mac app in its Ghost theme. Chat, Code and Agent along the top; models, harnesses and schedules down the side.</figcaption>
   </figure>
   <div class="grid">
     <article class="card">
@@ -106,6 +109,41 @@
   </div>
 </section>
 
+<section class="block" id="next" aria-labelledby="next-title">
+  <h2 id="next-title">What's next</h2>
+  <p class="intro">Built and running on our own machines, and on the way to the next release. These are not in the <span data-version-text>0.1.0-alpha.30</span> download yet; the code is on <a href="https://github.com/rickndanger-ctrl/black-team/branches">GitHub</a> if you want to build it yourself.</p>
+  <figure class="showcase">
+    <img src="img/linux-lend.png" width="1414" height="420" loading="lazy" alt="The lend-memory slider on a Linux PC, set to 25 GiB in the Optimal zone, between Safe and Pushing It">
+    <figcaption>A Linux PC lending 25 GiB to a Mac's cluster.</figcaption>
+  </figure>
+  <div class="grid">
+    <article class="card">
+      <h3>Instant Cluster</h3>
+      <p>Run one model across several computers on your own network. A Mac hosts the model; other Macs and a Linux PC lend memory to it. Each lender picks how much with a slider that shows what is safe, what is optimal and when you are pushing it.</p>
+    </article>
+    <article class="card">
+      <h3>Agent tab</h3>
+      <p>Let your local model read your mail and calendar and draft texts and emails for you. Nothing is sent until you approve a card that shows the recipient and the full message.</p>
+    </article>
+    <article class="card">
+      <h3>Projects and pinned conversations</h3>
+      <p>Right-click a conversation to pin it to the top, move it into a project, or start a new project from it.</p>
+    </article>
+    <article class="card">
+      <h3>Voice dictation</h3>
+      <p>Talk instead of typing, on Mac. Speech is turned into text on the device where the Mac supports it.</p>
+    </article>
+    <article class="card">
+      <h3>Ask or Bypass</h3>
+      <p>A small switch beside the message box. Bypass lets routine commands run without an approval card for the session. Deleting, downloads, remote logins, anything touching secrets and every send still ask, and it switches itself off when the app restarts.</p>
+    </article>
+    <article class="card">
+      <h3>Scheduled runs</h3>
+      <p>Have a local model do a job on a schedule and leave the result in your inbox. A scheduled run always asks before it changes anything.</p>
+    </article>
+  </div>
+</section>
+
 <section class="block" id="privacy" aria-labelledby="privacy-title">
   <h2 id="privacy-title">Your privacy</h2>
   <p class="intro">Black Team Agent is local-only: your prompts and inference never leave your computer. These are the rules, in short. The <a href="privacy.html">privacy page</a> has more, and the full rules are in <a href="https://github.com/rickndanger-ctrl/black-team/blob/main/docs/PRIVACY.md">docs/PRIVACY.md</a>.</p>
@@ -114,6 +152,7 @@
     <li>Zero analytics, zero telemetry. Black Team does not phone home, and there is no Black Team account.</li>
     <li>Conversations, model settings and files stay on disk, on your computer.</li>
     <li>The internet is used only when you explicitly search for or download a model or runtime, from Hugging Face or GitHub Releases, and every download is verified with SHA-256.</li>
+    <li>Coming with the Agent tab: mail, messages and calendar tools use your own accounts and their usual connections, only if you switch them on, and every send waits for your approval.</li>
     <li>Agent tools run as your user. The chosen workspace is a working folder, not a sandbox.</li>
     <li>Your data is not encrypted by Black Team. Your account, disk encryption and backups still matter.</li>
   </ul>
@@ -157,20 +196,20 @@
   <h2 id="screens-title">Screens</h2>
   <div class="gallery">
     <figure>
-      <a href="img/mac-local-chat.png"><img src="img/mac-local-chat.png" width="1600" height="1000" loading="lazy" alt="Chat on Mac: a question and the local model's on-device answer"></a>
-      <figcaption>Chat with a local model, on Mac</figcaption>
+      <a href="img/mac-chat.png"><img src="img/mac-chat.png" width="1456" height="739" loading="lazy" alt="A new chat on Mac, with the model, thinking depth and Ask pills under the message box"></a>
+      <figcaption>A new chat, on Mac</figcaption>
     </figure>
     <figure>
-      <a href="img/linux-workspace.png"><img src="img/linux-workspace.png" width="1600" height="744" loading="lazy" alt="The Models page on Linux: processor, memory and disk, and the local model in use"></a>
-      <figcaption>Models on Linux</figcaption>
+      <a href="img/mac-cluster.png"><img src="img/mac-cluster.png" width="1456" height="739" loading="lazy" alt="The Models page on Mac: saved models and the Instant Cluster panel with its combined memory pool"></a>
+      <figcaption>Models and Instant Cluster, on Mac</figcaption>
     </figure>
     <figure>
-      <a href="img/linux-chat.png"><img src="img/linux-chat.png" width="1600" height="1000" loading="lazy" alt="A chat on Linux: a question and the local model's answer, marked "On this computer""></a>
-      <figcaption>Chat with a local model, on Linux</figcaption>
+      <a href="img/mac-organize.png"><img src="img/mac-organize.png" width="1456" height="739" loading="lazy" alt="Right-clicking a conversation on Mac shows Pin, Move to project and Rename"></a>
+      <figcaption>Pin a conversation or move it to a project</figcaption>
     </figure>
     <figure>
-      <a href="img/mac-command.png"><img src="img/mac-command.png" width="1600" height="1500" loading="lazy" alt="The Mac app's Harnesses tab: choose a model, a harness and a pace"></a>
-      <figcaption>Mac app: Harnesses</figcaption>
+      <a href="img/linux-lend.png"><img src="img/linux-lend.png" width="1414" height="420" loading="lazy" alt="The lend-memory slider on Linux"></a>
+      <figcaption>Lending memory, on Linux</figcaption>
     </figure>
   </div>
   <p class="note">Select one to see it full size.</p>
@@ -180,7 +219,7 @@
 
 <footer class="foot">
   <div class="foot-inner">
-    <img src="black-team-mark.png" width="40" height="40" alt="" class="foot-mark">
+    <img src="img/mascot.png" width="56" height="50" alt="" class="foot-mark">
     <div>
       <p class="foot-line"><strong>Black Team Agent</strong> &middot; <span class="badge">Alpha</span> Alpha software. Expect rough edges.</p>
       <p class="small">
