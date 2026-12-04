@@ -169,7 +169,7 @@ struct CampTopBar: View {
         HStack(spacing: 2) {
             modeButton("Chat", selected: model.currentKind == .chat, tinted: false) { model.showMode(.chat) }
             modeButton("Code", selected: model.currentKind == .agent, tinted: true) { model.showMode(.agent) }
-            modeButton("Personal", selected: model.currentKind == .personal, tinted: true) { model.showMode(.personal) }
+            modeButton("Agent", selected: model.currentKind == .personal, tinted: true) { model.showMode(.personal) }
         }
         .padding(3)
         .background(RoundedRectangle(cornerRadius: 9).fill(theme.field))

@@ -23,9 +23,8 @@ struct ChatNotices: View {
     @Environment(\.btTheme) private var theme
 
     var body: some View {
-        if !model.setupComplete, model.activeAgent == nil {
-            notice("Connect a model to start.") { Button("Connect a model") { model.openCommand() }.buttonStyle(.btSecondary) }
-        } else if model.status?.runtime.ready != true, model.status?.runtime.state == "starting", !model.cloudSelected {
+        // With no model connected, the prompt box itself becomes the invitation (ConnectModelCard), so nothing is shown up here.
+        if model.status?.runtime.ready != true, model.status?.runtime.state == "starting", !model.cloudSelected {
             let server = model.status?.config.model.source == "server"
             HStack(spacing: 10) {
                 WarmPulsingDot(size: 6)
@@ -37,18 +36,6 @@ struct ChatNotices: View {
             .overlay(RoundedRectangle(cornerRadius: Theme.radius).inset(by: 0.5).stroke(theme.accent.opacity(0.35), lineWidth: 1))
             .padding(.bottom, 16)
         }
-    }
-
-    private func notice<Action: View>(_ text: String, @ViewBuilder action: () -> Action) -> some View {
-        HStack(spacing: 14) {
-            Text(text).btBody(12, 1.6, theme.ink)
-            Spacer(minLength: 0)
-            action()
-        }
-        .padding(.horizontal, 17).padding(.vertical, 13)
-        .background(RoundedRectangle(cornerRadius: Theme.radius).fill(theme.surface2))
-        .overlay(RoundedRectangle(cornerRadius: Theme.radius).inset(by: 0.5).stroke(theme.line2, lineWidth: 1))
-        .padding(.bottom, 16)
     }
 }
 
@@ -135,6 +122,9 @@ struct ChatEmpty: View {
         }
         .padding(.horizontal, 20).padding(.vertical, 64)
         .frame(maxWidth: .infinity)
+        // Until a model is connected the mascot lives in the prompt box (ConnectModelCard), so it is not shown twice.
+        .opacity(!model.setupComplete && model.activeAgent == nil ? 0 : 1)
+        .accessibilityHidden(!model.setupComplete && model.activeAgent == nil)
     }
 }
 
@@ -153,7 +143,11 @@ struct ChatFooter: View {
                 .padding(.vertical, 8)
             }
             ImageArea(model: model, drafts: drafts)
-            ComposerBar(model: model, drafts: drafts).padding(.top, model.imageAreaShown ? 0 : 10)
+            if !model.setupComplete, model.activeAgent == nil {
+                ConnectModelCard(model: model).padding(.top, 10)
+            } else {
+                ComposerBar(model: model, drafts: drafts).padding(.top, model.imageAreaShown ? 0 : 10)
+            }
             if let activeNote = runningNote {
                 Text(activeNote).font(BTFont.mono(9)).tracking(0.4).foregroundStyle(theme.faint)
                     .frame(maxWidth: .infinity, alignment: .center).padding(.top, 10)
@@ -167,6 +161,29 @@ struct ChatFooter: View {
             return job?.kind == "memory" ? "Tidying memory with your model." : "A response is running in another conversation."
         }
         return nil
+    }
+}
+
+/// Stands in for the composer until a model is connected: the mascot, one line, and the button, in the prompt box's own frame.
+struct ConnectModelCard: View {
+    @ObservedObject var model: AppModel
+    @Environment(\.btTheme) private var theme
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 14) {
+            BlackTeamMascot(size: 44, animated: false)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Connect a model to start.").font(BTFont.body(14, .semibold)).foregroundStyle(theme.ink)
+                Text("Choose the model Black Team runs on, then ask away.").font(BTFont.body(11.5)).foregroundStyle(theme.muted)
+            }
+            Spacer(minLength: 12)
+            Button("Connect a model") { model.openCommand() }.buttonStyle(.btPrimary)
+        }
+        .padding(.horizontal, 18).padding(.vertical, 14)
+        .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(theme.surface))
+        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).inset(by: 0.5).stroke(theme.accent.opacity(0.35), lineWidth: 1))
+        .btShadow(theme.shadow)
+        .accessibilityElement(children: .contain)
     }
 }
 
