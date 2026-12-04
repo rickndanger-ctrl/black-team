@@ -58,6 +58,15 @@ export function ClusterLendingIndicator({guest, onOpen}) {
   </button>;
 }
 
+// The same three zones as the Mac guest's lend slider (InstantClusterPanel.swift): how far up this
+// computer's safe range the chosen amount sits.
+export function lendZone(budgetMiB, maximumMiB) {
+  const fraction = maximumMiB > 0 ? Math.min(1, budgetMiB / maximumMiB) : 0;
+  if (fraction <= 0.45) return {key: 'safe', badge: 'Safe & Smooth', hint: 'Plenty of breathing room. This computer stays completely smooth.'};
+  if (fraction <= 0.75) return {key: 'optimal', badge: 'Optimal Sweet Spot', hint: 'Best balance of model speed and everyday stability.'};
+  return {key: 'pushing', badge: 'Pushing It \u2014 Faster, Might Slow Apps', hint: 'Gives the Host more memory, but heavy browser tabs or apps may stutter.'};
+}
+
 function guestError(cause) {
   return String(cause?.message || 'Black Team could not complete the cluster action.')
     .replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/, '');
@@ -81,6 +90,7 @@ export default function ClusterGuest({guest, memoryBytes}) {
   const [selected, setSelected] = useState('');
   const [code, setCode] = useState('');
   const [sshTarget, setSshTarget] = useState('');
+  const [draftMiB, setDraftMiB] = useState(null);
 
   useEffect(() => {
     let current = true;
@@ -125,9 +135,23 @@ export default function ClusterGuest({guest, memoryBytes}) {
   }
 
   const busy = Boolean(pending);
-  const budgetMiB = status?.budgetMiB || 0;
+  const savedMiB = status?.budgetMiB || 0;
+  const limits = status?.limits;
+  const maximumMiB = limits?.maximumMiB || 0;
+  // The amount is fixed while lending; the slider is a draft until Lock In & Lend saves it.
+  const adjustable = Boolean(status && !status.active && maximumMiB >= 512);
+  const budgetMiB = adjustable && draftMiB != null ? Math.min(draftMiB, maximumMiB) : savedMiB;
   const budget = budgetGiB(budgetMiB);
   const contribution = memoryBytes > 0 ? Math.min(100, budgetMiB * 1024 ** 2 / memoryBytes * 100) : 0;
+  const zone = lendZone(budgetMiB, maximumMiB);
+
+  function lockInAndLend() {
+    return run('Starting lending…', async () => {
+      if (budgetMiB !== savedMiB) source.publish(await guest.setBudget(budgetMiB));
+      source.publish(await guest.setLending(true));
+      setDraftMiB(null);
+    });
+  }
   const [state, description] = lendingState(status);
 
   return <section className="mac-cluster" aria-labelledby={heading}>
@@ -151,9 +175,20 @@ export default function ClusterGuest({guest, memoryBytes}) {
     {budgetMiB > 0 && <div className="mac-cluster-budget">
       <span className="eyebrow">Lend memory</span>
       <div className="mac-cluster-budget-card">
-        <strong>{budget} GiB</strong>
-        {contribution > 0 && <div className="mac-cluster-meter" aria-hidden="true"><span style={{width: `${contribution}%`}}/></div>}
-        <span>CPU memory this computer can lend</span>
+        <div className="mac-cluster-lend-row"><span>{status?.active ? 'Lending' : 'Lend up to'}</span><strong>{budget} GiB</strong></div>
+        {maximumMiB >= 512 ? <>
+          <input type="range" className="mac-cluster-slider" min={512} max={maximumMiB} step={512} value={budgetMiB}
+            disabled={busy || !adjustable} aria-label="CPU memory to lend, in MiB"
+            aria-valuetext={`${budget} GiB, ${zone.badge}`}
+            onChange={event => setDraftMiB(Number(event.target.value))}/>
+          <div className="mac-cluster-ticks" aria-hidden="true"><span>Safe</span><span>Optimal</span><span>Pushing it</span></div>
+          <div className="mac-cluster-zone" data-zone={zone.key}><b>{zone.badge}</b><span>{zone.hint}</span></div>
+          <span>{budgetGiB(limits.reserveMiB)} GiB strictly reserved for this computer.
+            {status?.active ? ' Stop lending to change the amount.' : ''}</span>
+        </> : <>
+          {contribution > 0 && <div className="mac-cluster-meter" aria-hidden="true"><span style={{width: `${contribution}%`}}/></div>}
+          <span>CPU memory this computer can lend</span>
+        </>}
       </div>
     </div>}
     {error && <p className="notice error" role="alert">{error}</p>}
@@ -164,8 +199,8 @@ export default function ClusterGuest({guest, memoryBytes}) {
         {!status.runtimeInstalled && !status.active && <p className="mac-cluster-intro">Install the matching llama.cpp worker to start lending.</p>}
         {!status.active && <div className="mac-cluster-actions"><button type="button" className="primary"
           disabled={busy || !status.runtimeInstalled}
-          onClick={() => run('Starting lending…', async () => source.publish(await guest.setLending(true)))}>
-          Lend CPU memory
+          onClick={lockInAndLend}>
+          Lock In &amp; Lend
         </button></div>}
       </> : <>
         <p className="mac-cluster-intro">On the host Mac, open <strong>Models → Instant Cluster → Introduce Device</strong>.</p>

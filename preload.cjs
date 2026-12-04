@@ -6,6 +6,7 @@ const clusterGuest = Object.freeze({
   discover: () => ipcRenderer.invoke('black-team:cluster-guest', 'discover'),
   pair: (id, code, sshTarget) => ipcRenderer.invoke('black-team:cluster-guest', 'pair', { id, code, ...(sshTarget ? { sshTarget } : {}) }),
   setLending: enabled => ipcRenderer.invoke('black-team:cluster-guest', 'set-lending', { enabled }),
+  setBudget: budgetMiB => ipcRenderer.invoke('black-team:cluster-guest', 'set-budget', { budgetMiB }),
 });
 contextBridge.exposeInMainWorld('blackTeam',Object.freeze({
   clusterGuest,

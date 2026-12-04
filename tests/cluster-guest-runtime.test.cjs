@@ -48,6 +48,9 @@ test('supervises the encrypted cluster guest with a ChaCha-capable standalone No
   const body = fs.readFileSync(unit, 'utf8');
   assert.ok(body.includes('ExecStart=:"' + fs.realpathSync(process.execPath) + '"'));
   assert.doesNotMatch(body, /ELECTRON_RUN_AS_NODE/);
+  // With no amount chosen yet the service keeps the first release's 4 GiB, plus 512 MiB for the helper.
+  assert.match(body, /^MemoryMax=4608M$/m);
+  assert.doesNotMatch(body, /@[A-Z_]+@/);
 });
 
 test('refuses to write a lending service when compatible Node is unavailable', t => {

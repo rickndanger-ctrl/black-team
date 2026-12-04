@@ -239,7 +239,7 @@ test('preload bridge exposes no general IPC and rejects unapproved calls before 
   }, { filename: 'preload.cjs' });
   assert.deepEqual(Object.keys(bridge).sort(), ['clusterGuest', 'pick', 'request']);
   assert.equal(Object.isFrozen(bridge.clusterGuest), true);
-  assert.deepEqual(Object.keys(bridge.clusterGuest).sort(), ['discover', 'pair', 'setLending', 'status']);
+  assert.deepEqual(Object.keys(bridge.clusterGuest).sort(), ['discover', 'pair', 'setBudget', 'setLending', 'status']);
   assert.equal(Object.isFrozen(bridge), true);
   await assert.rejects(bridge.request('exec', { command: 'anything' }), /Unsupported desktop action/);
   await assert.rejects(bridge.pick('directory-outside-contract'), /Unsupported chooser/);
@@ -268,6 +268,7 @@ test('cluster guest actions use only the desktop frame and a currently discovere
       discoverHosts: async () => [host, { id: 'outside', name: 'Public', host: '8.8.8.8', port: 443 }],
       pairGuest: async details => { calls.push(['pair', details]); return { ...status, paired: true }; },
       setLending: async enabled => { calls.push(['lend', enabled]); return { ...status, active: enabled }; },
+      setBudget: async budgetMiB => { calls.push(['budget', budgetMiB]); return { ...status, budgetMiB }; },
     },
   });
   const guest = handlers.get('black-team:cluster-guest');
@@ -281,9 +282,14 @@ test('cluster guest actions use only the desktop frame and a currently discovere
   await assert.rejects(guest(event(), 'pair', { id: 'outside', code: '012345' }), /Find.*Mac/i);
   await assert.rejects(guest(event(), 'pair', { id: 'mac', code: '012345', sshTarget: '-oProxyCommand=anything' }), /Invalid/);
   await assert.rejects(guest(event(), 'set-lending', { enabled: 'true' }), /Invalid/);
+  for (const bad of [{ budgetMiB: '20480' }, { budgetMiB: 20480.5 }, { budgetMiB: 0 }, { budgetMiB: -512 }, { budgetMiB: 20480, enabled: true }, {}]) {
+    await assert.rejects(guest(event(), 'set-budget', bad), /Invalid lending amount/);
+  }
+  assert.equal((await guest(event(), 'set-budget', { budgetMiB: 20480 })).budgetMiB, 20480);
   assert.equal((await guest(event(), 'pair', { id: 'mac', code: '012345', sshTarget: 'studio-mac' })).paired, true);
   assert.equal((await guest(event(), 'set-lending', { enabled: true })).active, true);
   assert.equal(JSON.stringify(calls), JSON.stringify([
+    ['budget', 20480],
     ['pair', { id: 'mac', host: '192.168.12.202', port: 54321, code: '012345', sshTarget: 'studio-mac' }],
     ['lend', true],
   ]));

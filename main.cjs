@@ -105,7 +105,7 @@ else {
     let clusterBeacons = new Map(), clusterBeaconsUntil = 0;
     ipcMain.handle('black-team:cluster-guest', async (event, action, input = {}) => {
       verify(event);
-      if (!['status', 'discover', 'pair', 'set-lending'].includes(action)) throw new Error('Unsupported cluster guest action.');
+      if (!['status', 'discover', 'pair', 'set-lending', 'set-budget'].includes(action)) throw new Error('Unsupported cluster guest action.');
       if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Invalid cluster request.');
       const guest = require('./scripts/cluster-guest.cjs');
       if (action === 'status' || action === 'discover') {
@@ -123,6 +123,10 @@ else {
         if (action === 'set-lending') {
           if (Object.keys(input).length !== 1 || typeof input.enabled !== 'boolean') throw new Error('Invalid lending choice.');
           return await guest.setLending(input.enabled);
+        }
+        if (action === 'set-budget') {
+          if (Object.keys(input).length !== 1 || !Number.isInteger(input.budgetMiB) || input.budgetMiB < 512 || input.budgetMiB > 1048576) throw new Error('Invalid lending amount.');
+          return await guest.setBudget(input.budgetMiB);
         }
         const { id, code, sshTarget } = input;
         if (Object.keys(input).some(key => !['id', 'code', 'sshTarget'].includes(key))

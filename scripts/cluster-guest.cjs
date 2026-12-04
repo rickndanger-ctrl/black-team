@@ -13,7 +13,9 @@ const {privateIPv4, guestName, readTrust, serviceType, discoverHosts, pairGuest}
 const {createGuestTransport} = require('./cluster-guest-transport.cjs');
 const exec = promisify(execFile);
 const unit = 'black-team-cluster-guest.service';
-const budgetMiB = 4096;
+const defaultBudgetMiB = 4096;
+const budgetStepMiB = 512;
+const budgetFile = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'black-team-cluster', 'lend.json');
 const bundledWorker = path.resolve(__dirname,'../bin/cluster-b12977/ggml-rpc-server');
 const worker = fs.existsSync(bundledWorker) ? bundledWorker : path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local/share'),
   'black-team-cluster/runtimes/b12977/ggml-rpc-server');
@@ -39,6 +41,7 @@ async function clusterNode() {
 
 async function guestStatus() {
   const trust = readTrust();
+  const limits = lendLimits(readMem().totalMiB);
   const {stdout} = await exec('systemctl', ['--user','show',unit,'-p','ActiveState','-p','StatusText'], {timeout:4000});
   const properties = Object.fromEntries(stdout.trim().split('\n').map(line => {
     const equal = line.indexOf('='); return [line.slice(0,equal),line.slice(equal+1)];
@@ -47,7 +50,7 @@ async function guestStatus() {
   const detail = !active && !(await clusterNode()) ? nodeRequired : properties.StatusText || '';
   return {paired:!!trust, hostName:trust?.hostName || '', guestName:guestName(), active,
     ready:properties.ActiveState === 'active', detail,
-    budgetMiB,runtimeInstalled:canRunWorker()};
+    budgetMiB:readBudget(limits), limits, runtimeInstalled:canRunWorker()};
 }
 
 function unitQuote(value) {
@@ -55,7 +58,7 @@ function unitQuote(value) {
   return '"' + value.replaceAll('\\','\\\\').replaceAll('"','\\"').replaceAll('%','%%') + '"';
 }
 
-function installUnit(node) {
+function installUnit(node, budgetMiB) {
   // The installer's current link follows both normal upgrades and rollbacks.
   const root = path.resolve(__dirname, '../../../../..');
   const current = path.join(root, 'current');
@@ -65,8 +68,10 @@ function installUnit(node) {
   }
   fs.mkdirSync(unitDir, {recursive:true, mode:0o700});
   const template = fs.readFileSync(path.join(__dirname, 'cluster-guest-unit.service'),'utf8');
+  // The service may use what it lends plus 512 MiB for the helper itself, and nothing from swap.
   const body = template.replace('@RUNTIME@', () => unitQuote(node))
-                       .replace('@GUEST@', () => unitQuote(guest));
+                       .replace('@GUEST@', () => unitQuote(guest))
+                       .replace('@MEMORY_MAX@', () => String(budgetMiB + 512));
   if (fs.existsSync(unitFile)) {
     if (!fs.lstatSync(unitFile).isFile() || !fs.readFileSync(unitFile,'utf8').startsWith(marker)) {
       throw new Error('A different service already uses the Black Team guest unit name.');
@@ -86,7 +91,9 @@ async function setLending(on) {
     if (!canRunWorker()) throw new Error('Install the matching Linux RPC runtime first.');
     const node = await clusterNode();
     if (!node) throw new Error(nodeRequired);
-    installUnit(node);
+    const budgetMiB = readBudget();
+    if (!(await lendingActive())) verifyCapacity(budgetMiB);
+    installUnit(node, budgetMiB);
     await exec('systemctl',['--user','daemon-reload'],{timeout:8000});
     await exec('systemctl',['--user','enable','--now',unit],{timeout:30000});
   } else {
@@ -111,18 +118,70 @@ function physicalLan() {
 }
 
 function readMem() {
-  const src = fs.readFileSync('/proc/meminfo','utf8');
+  let src;
+  try { src = fs.readFileSync('/proc/meminfo','utf8'); }
+  catch { return {totalMiB: Math.floor(os.totalmem() / 1048576), availableMiB: Math.floor(os.freemem() / 1048576)}; }
   const kib = key => Number(new RegExp('^'+key+':\\s+(\\d+) kB$', 'm').exec(src)?.[1] || 0);
   return {totalMiB: Math.floor(kib('MemTotal') / 1024), availableMiB: Math.floor(kib('MemAvailable') / 1024)};
 }
 
-function verifyCapacity() {
+// The same reserve, default and ceiling the Mac guest uses (SafeLendCalculator.swift), in MiB,
+// worked out from installed memory so the slider's range does not move with what is open right now.
+function lendLimits(totalMiB) {
+  const total = Math.max(0, Math.floor(totalMiB) || 0);
+  let reserve, preferred, cap;
+  if (total <= 8192) { reserve = 4608; preferred = 2560; cap = 3276; }
+  else if (total <= 16384) { reserve = 5632; preferred = 7168; cap = 10752; }
+  else { reserve = 6144; preferred = Math.floor(Math.max(0, total - reserve) * 0.65); cap = Math.floor(total * 0.75); }
+  const round = value => Math.floor(value / budgetStepMiB) * budgetStepMiB;
+  const maximumMiB = round(Math.min(cap, Math.max(0, total - reserve)));
+  return {totalMiB: total, reserveMiB: reserve, defaultMiB: Math.min(round(preferred), maximumMiB), maximumMiB};
+}
+
+function validBudget(value, limits) {
+  return Number.isInteger(value) && value >= budgetStepMiB && value % budgetStepMiB === 0 && value <= limits.maximumMiB;
+}
+
+// The amount the owner chose; the first-release 4 GiB until they choose, and never above this computer's ceiling.
+function readBudget(limits = lendLimits(readMem().totalMiB)) {
+  let saved;
+  try {
+    const fd = fs.openSync(budgetFile, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
+    try { saved = JSON.parse(fs.readFileSync(fd, 'utf8')).budgetMiB; } finally { fs.closeSync(fd); }
+  } catch { saved = undefined; }
+  if (validBudget(saved, limits)) return saved;
+  return Math.max(0, Math.min(defaultBudgetMiB, limits.maximumMiB));
+}
+
+async function lendingActive() {
+  const {stdout} = await exec('systemctl', ['--user','show',unit,'-p','ActiveState'], {timeout:4000});
+  return /^ActiveState=(active|activating|reloading)$/m.test(stdout);
+}
+
+async function setBudget(value) {
+  const limits = lendLimits(readMem().totalMiB);
+  if (!validBudget(value, limits)) throw new Error('Choose an amount this computer can lend.');
+  // A running worker keeps the size it started with, so the amount only changes between lending sessions.
+  if (await lendingActive()) throw new Error('Stop lending before changing the amount.');
+  fs.mkdirSync(path.dirname(budgetFile), {recursive:true, mode:0o700});
+  const temp = budgetFile + '.' + randomUUID();
+  try {
+    fs.writeFileSync(temp, JSON.stringify({budgetMiB:value}) + '\n', {mode:0o600, flag:'wx'});
+    fs.renameSync(temp, budgetFile);
+  } finally { fs.rmSync(temp,{force:true}); }
+  return guestStatus();
+}
+
+function verifyCapacity(budgetMiB) {
   const info = readMem();
+  if (budgetMiB < budgetStepMiB) throw new Error('This computer has too little memory to lend.');
   if (info.availableMiB < budgetMiB + 2048 || info.totalMiB < budgetMiB + 2048) {
-    throw new Error('Lending requires 4 GiB available plus 2 GiB for the Dell.');
+    throw new Error('Lending ' + gib(budgetMiB) + ' GiB needs that much free plus 2 GiB for this computer. Close some apps or lend less.');
   }
   return info;
 }
+
+function gib(mib) { return (mib / 1024).toFixed(mib % 1024 ? 1 : 0); }
 
 async function reservePort() {
   const server = net.createServer();
@@ -146,7 +205,8 @@ async function runGuest() {
   if (!trust) throw new Error('Pair with the Mac before lending.');
   const lan = physicalLan();
   if (!lan) throw new Error('No private LAN address on a physical network interface.');
-  const info = verifyCapacity();
+  const budgetMiB = readBudget();
+  const info = verifyCapacity(budgetMiB);
   const port = await reservePort();
   const children = [];
   let finish, ended = false, problem, transport, watch;
@@ -205,7 +265,7 @@ async function runGuest() {
     }
     await publish('avahi-publish-service',[...destination,'--',name,serviceType,String(transport.port),...txt]);
     const routeName = tailnet ? 'Tailscale' : lan.name;
-    await exec('systemd-notify',['--ready','--status=Advertising '+name+' via '+routeName+' with 4 GiB CPU RAM.'],{timeout:4000});
+    await exec('systemd-notify',['--ready','--status=Advertising '+name+' via '+routeName+' with ' + gib(budgetMiB) + ' GiB CPU RAM.'],{timeout:4000});
     let pressure = 0;
     watch = setInterval(() => {
       try {
@@ -233,6 +293,10 @@ async function main(args) {
   if (command === 'status') return guestStatus();
   if (command === 'discover') return discoverHosts();
   if (command === 'start' || command === 'stop') return setLending(command === 'start');
+  if (command === 'budget') {
+    if (!/^[0-9]{1,6}$/.test(rest[0] || '')) throw new Error('Give the amount to lend in MiB, for example: budget 20480.');
+    return setBudget(Number(rest[0]));
+  }
   if (command === 'pair') {
     const [hostId,sshTarget] = rest;
     const target = (await discoverHosts()).find(x => x.id === hostId);
@@ -240,10 +304,10 @@ async function main(args) {
     const code = fs.readFileSync(0, 'utf8').trim();
     return pairGuest({...target, code, sshTarget});
   }
-  throw new Error('Use status, discover, pair HOST-ID [SSH-ALIAS] (code on stdin), start, or stop.');
+  throw new Error('Use status, discover, pair HOST-ID [SSH-ALIAS] (code on stdin), budget MiB, start, or stop.');
 }
 
-module.exports = {guestStatus, discoverHosts, pairGuest, setLending};
+module.exports = {guestStatus, discoverHosts, pairGuest, setLending, setBudget, lendLimits, validBudget};
 if (require.main === module) main(process.argv.slice(2)).then(result => {
   if (result !== undefined) console.log(JSON.stringify(result));
 }).catch(error => { console.error(error.message); process.exitCode = 1; });

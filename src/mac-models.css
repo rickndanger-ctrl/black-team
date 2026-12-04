@@ -179,6 +179,20 @@
 .mac-cluster-budget-card > span { color: var(--ink-2); font: 10.5px var(--font-mono); }
 .mac-cluster-meter { height: 10px; overflow: hidden; border-radius: 5px; background: var(--bg); }
 .mac-cluster-meter span { display: block; height: 100%; border-radius: 2px; background: var(--accent); }
+.mac-cluster-lend-row { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.mac-cluster-lend-row span { color: var(--ink-2); font-size: 12.5px; }
+.mac-cluster-lend-row strong { font: 600 20px var(--font-mono); }
+.mac-cluster-slider { width: 100%; margin: 0; accent-color: var(--accent); }
+.mac-cluster-slider:disabled { opacity: 0.55; }
+.mac-cluster-ticks { display: flex; justify-content: space-between; color: var(--faint); font: 9px var(--font-mono); letter-spacing: 0.6px; text-transform: uppercase; }
+.mac-cluster-zone { display: flex; align-items: flex-start; gap: 10px; }
+.mac-cluster-zone b {
+  flex: none; padding: 0 10px; border: 1px solid var(--line); border-radius: 11px;
+  color: var(--ink); font: 400 10px/20px var(--font-mono); letter-spacing: 0.4px; white-space: nowrap;
+}
+.mac-cluster-zone[data-zone="optimal"] b { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+.mac-cluster-zone[data-zone="pushing"] b { color: var(--accent); }
+.mac-cluster-zone span { color: var(--muted); font-size: 11.5px; line-height: 1.5; }
 .mac-cluster-detail { margin: 12px 0 0; color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
 .mac-cluster .notice { margin-top: 14px; }
 .mac-cluster-guest { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--line); }
