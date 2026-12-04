@@ -25,11 +25,9 @@ struct ChatNotices: View {
     var body: some View {
         if !model.setupComplete, model.activeAgent == nil {
             notice("Connect a model to start.") { Button("Connect a model") { model.openCommand() }.buttonStyle(.btSecondary) }
-        } else if model.status?.runtime.ready != true, !model.cloudSelected {
-            let starting = model.status?.runtime.state == "starting"
+        } else if model.status?.runtime.ready != true, model.status?.runtime.state == "starting", !model.cloudSelected {
             let server = model.status?.config.model.source == "server"
-            notice(starting ? (server ? "Connecting to your local server. It will be ready when the connection finishes." : "Your model is starting. It will be ready when it finishes loading.")
-                            : "Send a message to start or connect your configured local model.") { EmptyView() }
+            notice(server ? "Connecting to your local server\u{2026}" : "Loading your local model\u{2026}") { EmptyView() }
         }
     }
 
@@ -70,7 +68,7 @@ struct ConversationLog: View {
                 .onChange(of: messages.count) { _ in pinned = true; proxy.scrollTo("end", anchor: .bottom) }
                 .onAppear { proxy.scrollTo("end", anchor: .bottom) }
             }
-            .frame(minHeight: 300, maxHeight: maxHeight)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .fixedSize(horizontal: false, vertical: false)
         }
     }
@@ -121,18 +119,11 @@ struct ChatEmpty: View {
     var body: some View {
         let code = model.currentKind == .agent
         VStack(spacing: 0) {
-            AgentAvatar(state: .idle, large: true).padding(.bottom, 20)
-            Text(code ? "Ready to work." : "Start a conversation.").font(BTFont.body(20, .medium)).tracking(-0.4).foregroundStyle(theme.ink)
-                .btLines(20, 1.5)
-            VStack(spacing: 0) {
-                Text(code ? "Describe a task. Your agent can edit files, run commands, and deliver the result."
-                          : "Choose a model and send a message. Switch to Code for hands-on work.").btBody(12.5, 1.8, theme.muted)
-                Text(model.leavesThisMac.cloud ? "This conversation is sent to \(model.leavesThisMac.provider). Memory is not used." : "Your conversations stay on this computer.")
-                    .btBody(12.5, 1.8, theme.muted)
-            }
-            .multilineTextAlignment(.center).padding(.vertical, 12)
+            BrandEmblem(size: 48, cornerRadius: 12).padding(.bottom, 16)
+            Text(code ? "Ready to work." : "How can I help?").font(BTFont.body(22, .medium)).tracking(-0.4).foregroundStyle(theme.ink)
+                .btLines(22, 1.4)
         }
-        .padding(.horizontal, 20).padding(.vertical, 56)
+        .padding(.horizontal, 20).padding(.vertical, 64)
         .frame(maxWidth: .infinity)
     }
 }
@@ -152,22 +143,20 @@ struct ChatFooter: View {
                 .padding(.vertical, 8)
             }
             ImageArea(model: model, drafts: drafts)
-            ComposerBar(model: model, drafts: drafts).padding(.top, model.imageAreaShown ? 0 : 16)
-            VStack(spacing: 0) {
-                Text(note).font(BTFont.mono(8)).tracking(0.64).foregroundStyle(theme.faint)
-                    .btLines(8, 1.8, mono: true)
+            ComposerBar(model: model, drafts: drafts).padding(.top, model.imageAreaShown ? 0 : 10)
+            if let activeNote = runningNote {
+                Text(activeNote).font(BTFont.mono(9)).tracking(0.4).foregroundStyle(theme.faint)
+                    .frame(maxWidth: .infinity, alignment: .center).padding(.top, 10)
             }
-            .frame(maxWidth: .infinity, alignment: .center).multilineTextAlignment(.center).padding(.top, 12)
         }
     }
 
-    private var note: String {
+    private var runningNote: String? {
         let job = model.status?.job
         if model.activeJob, job?.threadId != model.threadId {
-            return job?.kind == "memory" ? "Black Team is tidying memory with your model." : "A response is running in another conversation."
+            return job?.kind == "memory" ? "Tidying memory with your model." : "A response is running in another conversation."
         }
-        // The daily wording, truthful for the Mac: drafts here are in memory, not in the browser.
-        return "Enter to send \u{00B7} Shift + Enter for a new line \u{00B7} Images require a vision model (Chat mode). Draft images stay in memory until sent; reattach after reopening."
+        return nil
     }
 }
 
@@ -204,9 +193,11 @@ struct ComposerBar: View {
         let hasImages = kind == .chat && !model.draftImages.isEmpty
         let canSend = available && !model.preparing && !(hasImages && model.visionNoticeShown)
             && (model.pending != nil || hasImages || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        VStack(alignment: .leading, spacing: 10) {
+        let dynamicHeight = Self.composerHeight(for: model.pending?.message ?? text)
+        VStack(alignment: .leading, spacing: 8) {
             composerField(key: key, kind: kind)
-                .frame(height: 64)
+                .frame(height: dynamicHeight)
+                .animation(.easeOut(duration: 0.12), value: dynamicHeight)
                 .accessibilityLabel(kind == .agent ? "Describe a task for Code" : model.cloudSelected ? "Message your cloud model" : "Message your local model")
             HStack(alignment: .center, spacing: 10) {
                 // Images are Chat only: in Code the button is absent, not disabled.
@@ -220,12 +211,12 @@ struct ComposerBar: View {
                 sendButton(kind: kind, activeJob: activeJob, canSend: canSend)
             }
         }
-        .padding(13)
-        .background(RoundedRectangle(cornerRadius: Theme.radiusLg, style: .continuous).fill(theme.surface))
-        .overlay(RoundedRectangle(cornerRadius: Theme.radiusLg, style: .continuous).inset(by: 0.5).stroke(theme.line, lineWidth: 1))
+        .padding(.horizontal, 18).padding(.vertical, 12)
+        .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(theme.surface))
+        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).inset(by: 0.5).stroke(theme.line, lineWidth: 1))
         .btShadow(theme.shadow)
         .modifier(DropTarget(enabled: !flatLayout, dropping: $dropping, perform: drop))
-        .overlay { if dropping { RoundedRectangle(cornerRadius: Theme.radiusLg, style: .continuous).stroke(theme.accent, lineWidth: 2) } }
+        .overlay { if dropping { RoundedRectangle(cornerRadius: 24, style: .continuous).stroke(theme.accent, lineWidth: 2) } }
     }
 
     private var filesButton: some View {
@@ -265,7 +256,7 @@ struct ComposerBar: View {
         } label: {
             pill(active.map(label) ?? model.modelName)
         }
-        .menuStyle(.borderlessButton).fixedSize()
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
         .disabled(model.locked || model.busy || models.count <= 1)
         .accessibilityLabel("Model")
     }
@@ -280,7 +271,7 @@ struct ComposerBar: View {
         } label: {
             pill(AppModel.paceWords.first(where: { $0.id == current })?.title ?? current.capitalized)
         }
-        .menuStyle(.borderlessButton).fixedSize()
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
         .disabled(model.locked)
         .accessibilityLabel("Response depth")
     }
@@ -294,8 +285,16 @@ struct ComposerBar: View {
         } label: {
             pill(permissionLabel(model.agentPermission))
         }
-        .menuStyle(.borderlessButton).fixedSize()
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
         .accessibilityLabel("Permissions")
+    }
+
+    private static func composerHeight(for text: String) -> CGFloat {
+        if text.isEmpty { return 32 }
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false).reduce(0) { total, line in
+            total + max(1, Int(ceil(Double(max(1, line.count)) / 78.0)))
+        }
+        return min(168, max(32, CGFloat(lines) * 22 + 10))
     }
 
     private func permissionLabel(_ permission: AgentPermission) -> String {

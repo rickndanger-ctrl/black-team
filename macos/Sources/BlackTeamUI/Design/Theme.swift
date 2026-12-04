@@ -140,8 +140,8 @@ struct Theme {
         t.bg = .black; t.sidebar = .black; t.surface = .black; t.surface2 = Color(css: "#0b0c0e"); t.field = .black; t.edge = .clear
         t.ink = Color(css: "#d6d9dd"); t.ink2 = Color(css: "#a4a9b0"); t.muted = Color(css: "#6e737b"); t.faint = Color(css: "#4e535a")
         t.line = Color(css: "#1c1f23"); t.line2 = Color(css: "#30343a")
-        t.accent = Color(css: "#e4e7eb"); t.accent2 = .white; t.onAccent = .black; t.ring = Color(css: "#e4e7eb22")
-        t.btnPrimaryBg = .clear; t.btnPrimaryInk = t.accent; t.btnPrimaryLine = Color(css: "#8e949c"); t.btnPrimaryHover = Color(css: "#ffffff12")
+        t.accent = Color(css: "#CC8B65"); t.accent2 = Color(css: "#DDA07C"); t.onAccent = Color(css: "#151210"); t.ring = Color(css: "#CC8B6528")
+        t.btnPrimaryBg = Color(css: "#CC8B65"); t.btnPrimaryInk = Color(css: "#151210"); t.btnPrimaryLine = Color(css: "#CC8B65"); t.btnPrimaryHover = Color(css: "#DDA07C")
         t.ok = Color(css: "#8fb8a0"); t.okBg = .clear; t.okLine = Color(css: "#2b4637")
         t.warn = Color(css: "#c9b27f"); t.warnBg = .clear; t.warnLine = Color(css: "#4a4027")
         t.bad = Color(css: "#d49a9a"); t.badBg = .clear; t.badLine = Color(css: "#55343a")

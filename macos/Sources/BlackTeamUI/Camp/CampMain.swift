@@ -19,23 +19,34 @@ struct CampMain: View {
         } else {
             VStack(alignment: .leading, spacing: 0) {
                 CampTopBar(model: model)
-                PageScroll {
+                if model.campPage == .chat {
                     VStack(alignment: .leading, spacing: 0) {
-                        if model.campPage != .chat {
+                        ClusterLockBanner(model: model)
+                        Banners(model: model, camp: true)
+                        JobNotice(model: model)
+                        if let approval = model.status?.job?.approval { DecisionCard(model: model, approval: approval) }
+                        ChatPage(model: model)
+                    }
+                    .padding(.horizontal, 28)
+                    .padding(.top, 12)
+                    .padding(.bottom, 18)
+                    .frame(maxWidth: 880, maxHeight: .infinity, alignment: .top)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else {
+                    PageScroll {
+                        VStack(alignment: .leading, spacing: 0) {
                             HStack(alignment: .top, spacing: 12) {
                                 header
                                 Spacer(minLength: 12)
                                 BlackTeamHelpButton(model: model).padding(.top, 4)
                             }
-                            DailyPill(text: "Local Only · Private", live: true, ink: theme.ok).padding(.bottom, 14)
+                            ClusterLockBanner(model: model)
+                            Banners(model: model, camp: true)
+                            JobNotice(model: model)
+                            if let approval = model.status?.job?.approval { DecisionCard(model: model, approval: approval) }
+                            page
                         }
-                        ClusterLockBanner(model: model)
-                        Banners(model: model, camp: true)
-                        JobNotice(model: model)
-                        if let approval = model.status?.job?.approval { DecisionCard(model: model, approval: approval) }
-                        page
                     }
-                    .padding(.top, model.campPage == .chat ? 20 : 0)
                 }
             }
             .sheet(isPresented: $model.showConfig) { ConfigSheet(model: model) }
@@ -106,20 +117,20 @@ struct CampTopBar: View {
                 .help("Toggle sidebar")
                 .accessibilityLabel("Toggle sidebar")
                 if !model.sidebarVisible {
-                    Text("Black Team").font(BTFont.body(14, .semibold)).foregroundStyle(theme.ink)
+                    HStack(spacing: 1) {
+                        Text("/").font(BTFont.mono(14, .semibold)).foregroundStyle(theme.accent)
+                        Text("blackteam").font(BTFont.mono(13.5, .semibold)).tracking(-0.3).foregroundStyle(theme.ink)
+                    }
                 }
             }
             Spacer(minLength: 0)
             modeSwitch
             Spacer(minLength: 0)
-            HStack(spacing: 12) {
-                Button { model.showHelp = true } label: {
-                    Text("? Help").font(BTFont.body(12, .medium)).foregroundStyle(theme.muted)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Help")
-                DailyPill(text: "Local", live: true, ink: theme.ok)
+            Button { model.showHelp = true } label: {
+                Text("? Help").font(BTFont.body(12, .medium)).foregroundStyle(theme.muted)
             }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Help")
         }
         .padding(.horizontal, 16)
         .frame(height: 48)
@@ -129,19 +140,24 @@ struct CampTopBar: View {
 
     private var modeSwitch: some View {
         HStack(spacing: 2) {
-            modeButton("Chat", selected: model.currentKind == .chat) { model.showCamp(.chat); model.startChat(.chat) }
-            modeButton("Code", selected: model.currentKind == .agent) { model.showCamp(.chat); model.startChat(.agent) }
+            modeButton("Chat", selected: model.currentKind == .chat, tinted: false) { model.showCamp(.chat); model.startChat(.chat) }
+            modeButton("Code", selected: model.currentKind == .agent, tinted: true) { model.showCamp(.chat); model.startChat(.agent) }
         }
         .padding(3)
         .background(RoundedRectangle(cornerRadius: 9).fill(theme.field))
     }
 
-    private func modeButton(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title).font(BTFont.body(12.5, .medium)).foregroundStyle(selected ? theme.ink : theme.muted)
+    private func modeButton(_ title: String, selected: Bool, tinted: Bool, action: @escaping () -> Void) -> some View {
+        let isCodeActive = selected && tinted
+        let fill: Color = isCodeActive ? theme.accent.opacity(theme.isDark ? 0.28 : 0.20) : (selected ? theme.surface : .clear)
+        let stroke: Color = isCodeActive ? theme.accent.opacity(0.55) : .clear
+        let textInk: Color = isCodeActive ? theme.accent : (selected ? theme.ink : theme.muted)
+        return Button(action: action) {
+            Text(title).font(BTFont.body(12.5, isCodeActive ? .semibold : .medium)).foregroundStyle(textInk)
                 .padding(.horizontal, 18).frame(height: 28)
-                .background(RoundedRectangle(cornerRadius: 7).fill(selected ? theme.surface : .clear))
-                .btShadow(selected ? theme.shadow : .none)
+                .background(RoundedRectangle(cornerRadius: 7).fill(fill))
+                .overlay(RoundedRectangle(cornerRadius: 7).stroke(stroke, lineWidth: 1))
+                .btShadow(selected && !tinted ? theme.shadow : .none)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

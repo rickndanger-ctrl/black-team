@@ -45,7 +45,6 @@ struct CampSidebar: View {
                 HStack { BlackTeamHelpButton(model: model); Spacer(minLength: 0) }.padding(.top, 4)
                 ThemePicker(stored: $storedTheme)
                 TextWeightPicker().padding(.top, 6)
-                Text("Local Only · Private").font(BTFont.mono(8)).foregroundStyle(theme.faint).padding(.horizontal, 8).padding(.top, 14).btRule()
             }
             .padding(.top, metrics.sidebarTop).padding(.horizontal, metrics.sidebarSide).padding(.bottom, 20)
             .frame(width: metrics.sidebarWidth - 1, alignment: .topLeading)
@@ -139,7 +138,8 @@ struct CampSidebar: View {
                 .foregroundStyle(open ? theme.ink : theme.ink2)
                 .padding(.horizontal, 13).padding(.vertical, 11)
                 .frame(maxWidth: .infinity)
-                .background(RoundedRectangle(cornerRadius: Theme.radius).fill(open ? theme.surface2 : .clear))
+                .background(RoundedRectangle(cornerRadius: 8).fill(open ? theme.accent.opacity(theme.isDark ? 0.20 : 0.13) : .clear))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(open ? theme.accent.opacity(0.32) : .clear, lineWidth: 1))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -167,17 +167,23 @@ struct CampSidebar: View {
                     .onExitCommand { renaming = nil }
             } else {
                 Button { model.openConversation(item) } label: {
-                    VStack(alignment: .leading, spacing: 0) {
-                        Text(title).font(BTFont.body(12)).lineSpacing(max(0, 12 * 1.45 - BTFont.natural(12)))
-                            .fixedSize(horizontal: false, vertical: true).multilineTextAlignment(.leading)
-                        Text("\(item.privacy == "cloud" ? "Cloud \u{00B7} \(item.provider)" : model.cloudSelected ? "On this Mac" : model.activeCard?.name ?? model.modelName) \u{00B7} \(item.kind == "agent" ? "Code" : "Chat")")
-                            .font(BTFont.mono(9)).tracking(0.72).foregroundStyle(theme.faint).padding(.top, 5)
+                    HStack(alignment: .top, spacing: 9) {
+                        Image(systemName: "bubble.left")
+                            .font(.system(size: 12, weight: .regular))
+                            .foregroundStyle(selected ? theme.accent : theme.faint)
+                            .padding(.top, 2)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(title).font(BTFont.body(12)).lineSpacing(max(0, 12 * 1.45 - BTFont.natural(12)))
+                                .lineLimit(2).truncationMode(.tail).multilineTextAlignment(.leading)
+                            Text("\(item.privacy == "cloud" ? "Cloud \u{00B7} \(item.provider)" : model.cloudSelected ? "On this Mac" : model.activeCard?.name ?? model.modelName) \u{00B7} \(item.kind == "agent" ? "Code" : "Chat")")
+                                .font(BTFont.mono(9)).tracking(0.5).foregroundStyle(theme.faint).padding(.top, 4)
+                        }
                     }
                     .foregroundStyle(selected ? theme.ink : theme.ink2)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.leading, 13).padding(.trailing, 10).padding(.vertical, 11)
-                    .background(RoundedRectangle(cornerRadius: Theme.radius).fill(selected ? theme.surface2 : .clear))
-                    .overlay(RoundedRectangle(cornerRadius: Theme.radius).inset(by: 0.5).stroke(selected ? theme.line : .clear, lineWidth: 1))
+                    .padding(.leading, 11).padding(.trailing, 10).padding(.vertical, 9)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(selected ? theme.accent.opacity(theme.isDark ? 0.20 : 0.14) : .clear))
+                    .overlay(RoundedRectangle(cornerRadius: 8).stroke(selected ? theme.accent.opacity(0.35) : .clear, lineWidth: 1))
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)

@@ -141,20 +141,20 @@ struct NavRow: View {
     }
 
     var body: some View {
-        Button(action: action) {
+        let selectedFill = theme.accent.opacity(theme.isDark ? 0.22 : 0.14)
+        let selectedStroke = theme.accent.opacity(theme.isDark ? 0.42 : 0.30)
+        return Button(action: action) {
             HStack(spacing: 11) {
-                if let icon { IconView(icon, size: 16) }
-                else if let symbol { Image(systemName: symbol).font(.system(size: 13, weight: .medium)).frame(width: 16, height: 16) }
+                if let icon { IconView(icon, size: 16).foregroundStyle(selected ? theme.accent : theme.muted) }
+                else if let symbol { Image(systemName: symbol).font(.system(size: 13, weight: .medium)).foregroundStyle(selected ? theme.accent : theme.muted).frame(width: 16, height: 16) }
                 Text(title).font(BTFont.body(12.5, selected ? .semibold : .medium)).lineLimit(1)
                 Spacer(minLength: 0)
                 if arrow { IconView(.arrow, size: 14).foregroundStyle(theme.faint) }
             }
             .foregroundStyle(selected ? theme.ink : theme.muted)
-            .padding(.horizontal, 12).frame(height: 38)
-            .background(RoundedRectangle(cornerRadius: Theme.radius).fill(selected ? theme.surface2 : .clear))
-            .overlay(alignment: .leading) {
-                if selected { RoundedRectangle(cornerRadius: 1.25).fill(theme.accent).frame(width: 2.5).padding(.vertical, 9) }
-            }
+            .padding(.horizontal, 12).frame(height: 36)
+            .background(RoundedRectangle(cornerRadius: 8).fill(selected ? selectedFill : .clear))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(selected ? selectedStroke : .clear, lineWidth: 1))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
