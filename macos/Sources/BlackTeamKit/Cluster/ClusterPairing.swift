@@ -136,6 +136,7 @@ public actor ClusterPairingServer {
         guard listener == nil else { return boundPort }
         let parameters = NWParameters.tcp
         parameters.allowLocalEndpointReuse = true
+        if let ip = parameters.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options { ip.version = .v4 }
         let made = try NWListener(using: parameters)
         made.newConnectionHandler = { [weak self] connection in Task { await self?.accept(connection) } }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in

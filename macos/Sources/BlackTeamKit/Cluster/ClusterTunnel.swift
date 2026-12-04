@@ -238,6 +238,7 @@ public actor GuestRPCTunnel {
         guard let wanted = NWEndpoint.Port(rawValue: UInt16(clamping: boundPort)) else { throw BlackTeamError("Invalid cluster tunnel port.") }
         let parameters = NWParameters.tcp
         parameters.allowLocalEndpointReuse = true
+        if let ip = parameters.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options { ip.version = .v4 }
         let made = try NWListener(using: parameters, on: wanted)
         made.newConnectionHandler = { [weak self] connection in Task { await self?.accept(connection) } }
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in

@@ -41,7 +41,7 @@ public actor ClusterDiscovery {
     public func startBrowsing() {
         guard browser == nil else { return }
         let parameters = NWParameters()
-        parameters.includePeerToPeer = true
+        parameters.includePeerToPeer = false
         let made = NWBrowser(for: .bonjour(type: clusterServiceType, domain: nil), using: parameters)
         made.stateUpdateHandler = { [weak self] state in
             guard let self else { return }
@@ -100,18 +100,25 @@ public actor ClusterDiscovery {
 
     private func endpointKey(_ endpoint: NWEndpoint) -> String { "\(endpoint)" }
 
-    /// Dials the service briefly to learn its resolved numeric address, then closes. No model bytes travel here.
+    /// Dials the service briefly over IPv4 to learn its resolved numeric address, then closes. No model bytes travel here.
     private func resolvedHost(for endpoint: NWEndpoint) async -> String? {
         await withCheckedContinuation { continuation in
-            let connection = NWConnection(to: endpoint, using: .tcp)
+            let parameters = NWParameters.tcp
+            parameters.includePeerToPeer = false
+            if let ip = parameters.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options {
+                ip.version = .v4
+            }
+            let connection = NWConnection(to: endpoint, using: parameters)
             let once = ResumeOnce()
             connection.stateUpdateHandler = { state in
                 switch state {
                 case .ready:
                     guard once.first() else { return }
                     var host: String?
-                    if case .hostPort(let resolvedHost, _) = connection.currentPath?.remoteEndpoint, case .ipv4(let address) = resolvedHost {
-                        host = "\(address)"
+                    if case .hostPort(let resolvedHost, _) = connection.currentPath?.remoteEndpoint,
+                       case .ipv4(let address) = resolvedHost {
+                        let b = Array(address.rawValue)
+                        if b.count == 4 { host = "\(b[0]).\(b[1]).\(b[2]).\(b[3])" }
                     }
                     continuation.resume(returning: host)
                     connection.cancel()
@@ -123,6 +130,11 @@ public actor ClusterDiscovery {
                 }
             }
             connection.start(queue: queue)
+            queue.asyncAfter(deadline: .now() + 3) {
+                guard once.first() else { return }
+                connection.cancel()
+                continuation.resume(returning: nil)
+            }
         }
     }
 
@@ -146,11 +158,17 @@ public actor ClusterDiscovery {
     public func startAdvertising(_ peer: ClusterPeer) throws {
         stopAdvertising()
         let parameters = NWParameters.tcp
-        parameters.includePeerToPeer = true
+        parameters.includePeerToPeer = false
         parameters.allowLocalEndpointReuse = true
+        if let ip = parameters.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options {
+            ip.version = .v4
+        }
         let made = try NWListener(using: parameters)
         made.service = NWListener.Service(type: clusterServiceType, txtRecord: Self.txtRecord(for: peer))
-        made.newConnectionHandler = { connection in connection.cancel() }
+        made.newConnectionHandler = { connection in
+            connection.start(queue: self.queue)
+            self.queue.asyncAfter(deadline: .now() + 0.25) { connection.cancel() }
+        }
         made.stateUpdateHandler = { _ in }
         made.start(queue: queue)
         listener = made
