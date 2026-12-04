@@ -158,39 +158,52 @@ struct BlackTeamMascot: View {
     }
 }
 
-/// Outer silhouette of the draped ghost sheet (used for subtle crisp rim stroke).
+/// Outer silhouette of the draped ghost sheet, hugged tightly to the mascot's torso contour
+/// with clean tucked armhole indents so both dark arms stick naturally out the sides and his feet peek beneath.
 private struct GhostSheetOutlineShape: Shape {
     func path(in rect: CGRect) -> Path {
         let w = rect.width, h = rect.height
         var p = Path()
-        // Rounded dome starting just below the `/` antenna (y ~ 0.21)
-        p.move(to: CGPoint(x: w * 0.21, y: h * 0.50))
+        // Start at left temple just above left armhole
+        p.move(to: CGPoint(x: w * 0.215, y: h * 0.49))
+        // Smooth rounded hood hugging the head right below the `/` antenna (y ~ 0.205)
         p.addCurve(
-            to: CGPoint(x: w * 0.51, y: h * 0.205),
-            control1: CGPoint(x: w * 0.21, y: h * 0.28),
+            to: CGPoint(x: w * 0.505, y: h * 0.205),
+            control1: CGPoint(x: w * 0.205, y: h * 0.285),
             control2: CGPoint(x: w * 0.34, y: h * 0.205)
         )
         p.addCurve(
-            to: CGPoint(x: w * 0.81, y: h * 0.50),
-            control1: CGPoint(x: w * 0.68, y: h * 0.205),
-            control2: CGPoint(x: w * 0.81, y: h * 0.28)
+            to: CGPoint(x: w * 0.785, y: h * 0.49),
+            control1: CGPoint(x: w * 0.67, y: h * 0.205),
+            control2: CGPoint(x: w * 0.79, y: h * 0.285)
         )
-        // Flow down right flank into scalloped ghost hem
+        // Right side: tuck gently inward behind the right arm so the arm pokes out cleanly through a hole
         p.addCurve(
-            to: CGPoint(x: w * 0.83, y: h * 0.81),
-            control1: CGPoint(x: w * 0.81, y: h * 0.63),
-            control2: CGPoint(x: w * 0.85, y: h * 0.72)
+            to: CGPoint(x: w * 0.765, y: h * 0.66),
+            control1: CGPoint(x: w * 0.775, y: h * 0.545),
+            control2: CGPoint(x: w * 0.76, y: h * 0.605)
         )
-        // 4 playful scalloped sheet waves across the bottom hem
-        p.addQuadCurve(to: CGPoint(x: w * 0.67, y: h * 0.80), control: CGPoint(x: w * 0.75, y: h * 0.88))
-        p.addQuadCurve(to: CGPoint(x: w * 0.51, y: h * 0.81), control: CGPoint(x: w * 0.59, y: h * 0.74))
-        p.addQuadCurve(to: CGPoint(x: w * 0.35, y: h * 0.80), control: CGPoint(x: w * 0.43, y: h * 0.88))
-        p.addQuadCurve(to: CGPoint(x: w * 0.19, y: h * 0.81), control: CGPoint(x: w * 0.27, y: h * 0.74))
-        // Back up left flank
+        // Flare gently below the right arm to the scalloped sheet hem (above feet)
         p.addCurve(
-            to: CGPoint(x: w * 0.21, y: h * 0.50),
-            control1: CGPoint(x: w * 0.17, y: h * 0.72),
-            control2: CGPoint(x: w * 0.21, y: h * 0.63)
+            to: CGPoint(x: w * 0.78, y: h * 0.775),
+            control1: CGPoint(x: w * 0.775, y: h * 0.71),
+            control2: CGPoint(x: w * 0.785, y: h * 0.745)
+        )
+        // Scalloped sheet hem revealing walking feet underneath
+        p.addQuadCurve(to: CGPoint(x: w * 0.635, y: h * 0.77), control: CGPoint(x: w * 0.708, y: h * 0.835))
+        p.addQuadCurve(to: CGPoint(x: w * 0.50, y: h * 0.78), control: CGPoint(x: w * 0.568, y: h * 0.725))
+        p.addQuadCurve(to: CGPoint(x: w * 0.365, y: h * 0.77), control: CGPoint(x: w * 0.432, y: h * 0.835))
+        p.addQuadCurve(to: CGPoint(x: w * 0.225, y: h * 0.775), control: CGPoint(x: w * 0.295, y: h * 0.725))
+        // Flare gently up to the left armhole indent so the left arm stays fully visible outside the sheet
+        p.addCurve(
+            to: CGPoint(x: w * 0.235, y: h * 0.67),
+            control1: CGPoint(x: w * 0.22, y: h * 0.74),
+            control2: CGPoint(x: w * 0.228, y: h * 0.705)
+        )
+        p.addCurve(
+            to: CGPoint(x: w * 0.215, y: h * 0.49),
+            control1: CGPoint(x: w * 0.242, y: h * 0.61),
+            control2: CGPoint(x: w * 0.225, y: h * 0.545)
         )
         p.closeSubpath()
         return p
@@ -212,21 +225,22 @@ private struct GhostSheetCutoutShape: Shape {
     }
 }
 
-/// Covert-mode stealth overhead spotlight cone & soft warm elliptical floor pool illuminating the mascot in the dark.
+/// Covert-mode pure overhead stealth spotlight cone shining cleanly down onto the mascot (no enclosing circle).
 private struct CovertSpotlightBackdrop: View {
     var body: some View {
         GeometryReader { geo in
             let w = geo.size.width
             let h = geo.size.height
             ZStack {
-                // Overhead tapered spotlight beam cone
+                // Pure tapered overhead spotlight cone — bright warm beam fading smoothly down to the floor
                 SpotlightConeShape()
                     .fill(
                         LinearGradient(
                             colors: [
-                                Color(red: 0.98, green: 0.94, blue: 0.88).opacity(0.05),
-                                Color(red: 0.96, green: 0.90, blue: 0.82).opacity(0.24),
-                                Color(red: 0.94, green: 0.86, blue: 0.76).opacity(0.46),
+                                Color(red: 0.98, green: 0.95, blue: 0.90).opacity(0.06),
+                                Color(red: 0.96, green: 0.91, blue: 0.84).opacity(0.30),
+                                Color(red: 0.95, green: 0.89, blue: 0.81).opacity(0.56),
+                                Color(red: 0.94, green: 0.86, blue: 0.77).opacity(0.24),
                             ],
                             startPoint: .top,
                             endPoint: .bottom
@@ -234,45 +248,32 @@ private struct CovertSpotlightBackdrop: View {
                     )
                     .mask(
                         LinearGradient(
-                            colors: [.clear, .white, .white, .clear],
+                            stops: [
+                                .init(color: .clear, location: 0.0),
+                                .init(color: .white, location: 0.22),
+                                .init(color: .white, location: 0.86),
+                                .init(color: .clear, location: 1.0),
+                            ],
                             startPoint: .top,
                             endPoint: .bottom
                         )
                     )
 
-                // Soft warm center backdrop directly behind the charcoal body so he pops cleanly in Covert mode
+                // Soft warm floor light ellipse right at the base of the cone under his feet
                 Ellipse()
                     .fill(
-                        RadialGradient(
+                        LinearGradient(
                             colors: [
-                                Color(red: 0.96, green: 0.92, blue: 0.86).opacity(0.88),
-                                Color(red: 0.88, green: 0.78, blue: 0.68).opacity(0.32),
-                                Color.clear,
+                                Color(red: 0.96, green: 0.90, blue: 0.82).opacity(0.34),
+                                Color(red: 0.80, green: 0.55, blue: 0.40).opacity(0.14),
                             ],
-                            center: .center,
-                            startRadius: w * 0.06,
-                            endRadius: w * 0.44
+                            startPoint: .top,
+                            endPoint: .bottom
                         )
                     )
-                    .frame(width: w * 0.84, height: h * 0.68)
-                    .offset(y: h * 0.10)
-
-                // Warm floor spotlight pool ellipse beneath his feet
-                Ellipse()
-                    .fill(
-                        RadialGradient(
-                            colors: [
-                                Color(red: 0.98, green: 0.94, blue: 0.88).opacity(0.65),
-                                Color(red: 0.80, green: 0.55, blue: 0.40).opacity(0.22),
-                                Color.clear,
-                            ],
-                            center: .center,
-                            startRadius: 2,
-                            endRadius: w * 0.42
-                        )
-                    )
-                    .frame(width: w * 0.86, height: h * 0.22)
-                    .offset(y: h * 0.36)
+                    .frame(width: w * 0.74, height: h * 0.14)
+                    .blur(radius: 3)
+                    .offset(y: h * 0.37)
             }
         }
     }
