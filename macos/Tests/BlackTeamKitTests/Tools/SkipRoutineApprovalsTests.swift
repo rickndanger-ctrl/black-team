@@ -1,8 +1,8 @@
 import XCTest
 @testable import BlackTeamKit
 
-// "Skip routine approvals": the owner's switch that lets everyday terminal commands run without an approval card,
-// while commands that delete, reach out or touch secrets keep theirs.
+// "Bypass permissions": the owner's switch that lets every terminal command run without an approval card while he is at the window.
+// Scheduled runs keep asking, and the switch lives in memory only.
 
 final class SkipRoutineApprovalsTests: XCTestCase {
     var scratch = ""
@@ -64,22 +64,31 @@ final class SkipRoutineApprovalsTests: XCTestCase {
         XCTAssertTrue(plain.log?.hasPrefix("run: echo hi") == true, plain.log ?? "nil")
     }
 
-    func testOnStillAsksBeforeEveryCommandThatDeletesReachesOutOrTouchesSecrets() async throws {
-        let questions = Questions()
+    func testOnRunsEveryCommandWithoutAskingAndOffAsksForEachOfThem() async throws {
+        // Only commands that do no harm when they run: the workspace is a scratch folder.
+        // The dangerous spellings are checked as text in testTheAlwaysAskRuleByCommand, and never executed.
+        let commands = ["rm a.txt", "echo x; rm a.txt", "bash -c 'rm a.txt'", "ssh -V", "cat .env", "ls state-private"]
         let privateData = scratch + "/state-private"
         try FileManager.default.createDirectory(atPath: privateData, withIntermediateDirectories: true)
-        let (tools, dir) = try tools(questions, skip: Switch(true), deny: [privateData])
-        // Only commands that would do no harm if this rule ever broke and they ran: the workspace is a scratch folder.
-        // The dangerous spellings are checked as text in testTheAlwaysAskRuleByCommand, and never executed.
-        let commands = ["rm a.txt", "echo x; rm a.txt", "bash -c 'rm a.txt'", "ssh -V", "sudo -n true", "cat .env", "ls state-private"]
+        // Off: each one raises a card, and the "deny" answer stops it.
+        let asked = Questions()
+        let (careful, dir) = try tools(asked, skip: Switch(false), deny: [privateData])
         for command in commands {
-            let before = questions.list.count
-            let result = await tools.call("run", ["command": .string(command)])
-            XCTAssertEqual(questions.list.count, before + 1, "did not ask: \(command)")
+            let result = await careful.call("run", ["command": .string(command)])
             XCTAssertTrue(result.output.contains("declined"), "\(command) -> \(result.output)")
         }
-        XCTAssertEqual(questions.list, commands)
+        XCTAssertEqual(asked.list, commands)
         XCTAssertEqual(try String(contentsOfFile: dir + "/a.txt", encoding: .utf8), "keep\n")
+        // On: none of them asks, and each is marked in the log.
+        let silent = Questions()
+        let (open, openDir) = try tools(silent, skip: Switch(true), deny: [privateData])
+        for command in commands {
+            let result = await open.call("run", ["command": .string(command)])
+            XCTAssertFalse(result.output.contains("declined"), "\(command) -> \(result.output)")
+            XCTAssertTrue(result.log?.hasPrefix("run (not asked): ") == true, result.log ?? "nil")
+        }
+        XCTAssertEqual(silent.list, [])
+        XCTAssertFalse(exists(openDir + "/a.txt"), "rm ran")
     }
 
     func testTheAlwaysAskRuleByCommand() {

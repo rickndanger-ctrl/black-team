@@ -538,11 +538,11 @@ public final class Tools: @unchecked Sendable {
         // A scheduled run asks before every terminal command, whatever the command is. (Read-only never reaches here.)
         let alwaysAsk = unattended == .ask || unattended == .allowInProject
         let ownData = denied.contains(where: { command.contains(PathUtil.basename($0)) })
-        // What deletes, reaches out or touches secrets asks whatever the person's switch says.
+        // These always raise a card while the person's Bypass switch is off, whatever else the command looks like.
         let mustAsk = alwaysAsk || ownData || Tools.alwaysAsks(command)
         let risky = mustAsk || Tools.RISKY.test(command)
-        // The person may have switched approval off for the routine rest.
-        let unasked = risky && !mustAsk && skipRoutine()
+        // Bypass: the person is at the window and has switched every command card off. A scheduled run never gets here unasked.
+        let unasked = risky && skipRoutine()
         if risky && !unasked {
             let choice = await ask(ApprovalRequest(command: command, description: "Run this command on your computer?"))
             if choice != "once" { return ToolResult(output: "\(owner) declined this command. Do not retry it; continue another way or ask.", log: "run declined: \(JSString.prefix(command, 100))", error: true) }
@@ -671,7 +671,7 @@ public final class Tools: @unchecked Sendable {
             if action == "type_el", args["text"]?.string == nil { return ToolResult(output: "Give text to type.", log: nil, error: true) }
             command = "computer \(action) \(label)\nSnapshot: \(snapshot)" + (action == "type_el" ? "\nText: \(args["text"]?.string ?? "")\nSubmit: \(args["submit"]?.bool == true)" : "")
         }
-        if Tools.computerRisky.contains(action) {
+        if Tools.computerRisky.contains(action) && !skipRoutine() {
             let choice = await ask(ApprovalRequest(command: command, description: "Let the model control this desktop element?"))
             guard choice == "once" else {
                 return ToolResult(output: "\(owner) declined this. Do not retry it; continue another way or ask.", log: "computer \(action) declined", error: true)

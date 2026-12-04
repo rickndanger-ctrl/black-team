@@ -505,6 +505,9 @@ public final class Engine: @unchecked Sendable {
                         do {
                             result = try await Engine.complete(endpoint: cloudTarget?.base ?? endpoint, headers: headers, body: body, signal: stop, idleMs: idleMs, fetch: fetch, onText: { text in
                                 turn.set("content", .string(redact(text))); job.progress = "Writing a reply\u{2026}"; try turn.persist()
+                            }, onThinking: { units in
+                                // About five characters to a word; shown so a long think is visibly alive.
+                                job.progress = units < 240 ? "Thinking\u{2026}" : "Thinking\u{2026} about \(EText.grouped(units / 5 / 10 * 10)) words so far"
                             }, now: now)
                             break
                         } catch let failure as ModelRequestError {

@@ -106,6 +106,7 @@ extension Engine {
     /// between pieces passes `idleMs`. Stopping (the signal, or cancelling the task) throws `CancellationError`.
     public static func complete(endpoint: String, headers: [String: String] = [:], body: JSONValue, signal: CancelSignal? = nil, idleMs: Int,
                                 fetch: @escaping HTTPStreamFetch, onText: @escaping @Sendable (String) throws -> Void = { _ in },
+                                onThinking: @escaping @Sendable (Int) -> Void = { _ in },
                                 now: @escaping @Sendable () -> Date = { Date() }) async throws -> Completion {
         if signal?.isCancelled == true || Task.isCancelled { throw CancellationError() }
         _ = try localEndpoint(endpoint)
@@ -121,7 +122,7 @@ extension Engine {
         let sendable = request
         idle.alive()
         let work = Task<Completion, Error> {
-            try await stream(sendable, fetch: fetch, signal: signal, idle: idle, onText: onText, now: now, sent: sent)
+            try await stream(sendable, fetch: fetch, signal: signal, idle: idle, onText: onText, onThinking: onThinking, now: now, sent: sent)
         }
         idle.start(cancelling: work)
         let unobserve = signal?.observe { work.cancel() }
@@ -137,7 +138,7 @@ extension Engine {
     }
 
     private static func stream(_ request: URLRequest, fetch: HTTPStreamFetch, signal: CancelSignal?, idle: IdleGuard,
-                               onText: @Sendable (String) throws -> Void, now: @Sendable () -> Date, sent: Date) async throws -> Completion {
+                               onText: @Sendable (String) throws -> Void, onThinking: @escaping @Sendable (Int) -> Void, now: @Sendable () -> Date, sent: Date) async throws -> Completion {
         let (response, lines) = try await localStreamWithRetry(request, fetch: fetch, signal: signal)
         idle.alive()
         guard (200..<300).contains(response.statusCode) else {
@@ -152,7 +153,7 @@ extension Engine {
         }
         struct Slot { var id = "", name = "", arguments = "" }
         var slots: [Int: Slot] = [:]
-        var text = "", textUnits = 0
+        var text = "", textUnits = 0, thoughtUnits = 0
         var finish: String?, usage: CompletionUsage?, timings: CompletionTimings?, first: Date?
         func number(_ value: JSONValue?) -> Double { value?.double ?? 0 }
 
@@ -177,6 +178,14 @@ extension Engine {
             let content = delta?["content"]?.string ?? ""
             let toolCalls = delta?["tool_calls"]
             if first == nil, !content.isEmpty || (toolCalls != nil && toolCalls != .null) { first = now() }
+            // A thinking model reasons before it writes. Its reasoning is not kept, but the window is told it is arriving,
+            // so a long think does not look like a stalled reply.
+            let reasoning = delta?["reasoning_content"]?.string ?? delta?["reasoning"]?.string ?? ""
+            if !reasoning.isEmpty {
+                let was = thoughtUnits
+                thoughtUnits += EText.length(reasoning)
+                if was == 0 || was / 240 != thoughtUnits / 240 { onThinking(thoughtUnits) }
+            }
             if !content.isEmpty {
                 text += content; textUnits += EText.length(content)
                 if textUnits > 256 * 1024 { throw BlackTeamError("The reply reached the storage limit.") }

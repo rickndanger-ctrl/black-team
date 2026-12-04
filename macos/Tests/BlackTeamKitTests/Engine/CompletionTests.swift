@@ -30,6 +30,24 @@ final class CompletionTests: XCTestCase {
         var value: String { lock.lock(); defer { lock.unlock() }; return stored }
     }
 
+    func testReasoningIsReportedAsItArrivesAndIsNotPartOfTheReply() async throws {
+        let long = String(repeating: "x", count: 300)
+        let fetch: HTTPStreamFetch = { _ in
+            (httpResponse(), lines([self.data(["choices": [["delta": ["reasoning_content": "Hm."]]]]), self.data(["choices": [["delta": ["reasoning_content": .string(long)]]]]),
+                                    self.data(["choices": [["delta": ["content": "Done"]]]]), self.data(["choices": [["delta": [:], "finish_reason": "stop"]]])]))
+        }
+        let seen = Counts()
+        let result = try await Engine.complete(endpoint: "http://127.0.0.1:1/v1", body: [:], idleMs: 60000, fetch: fetch, onThinking: { seen.add($0) })
+        XCTAssertEqual(seen.all, [3, 303])
+        XCTAssertEqual(result.text, "Done")
+    }
+
+    final class Counts: @unchecked Sendable {
+        private let lock = NSLock(); private var stored: [Int] = []
+        func add(_ n: Int) { lock.lock(); stored.append(n); lock.unlock() }
+        var all: [Int] { lock.lock(); defer { lock.unlock() }; return stored }
+    }
+
     func testToolCallsAssembleFromPiecesAndTheCountOfIndexesIsKept() async throws {
         let fetch: HTTPStreamFetch = { _ in
             (httpResponse(), lines([
