@@ -23,7 +23,6 @@ struct CampMain: View {
                     HStack(alignment: .top, spacing: 0) {
                         VStack(alignment: .leading, spacing: 0) {
                             Banners(model: model, camp: true)
-                            JobNotice(model: model)
                             if let approval = model.status?.job?.approval { DecisionCard(model: model, approval: approval) }
                             ChatPage(model: model)
                         }
