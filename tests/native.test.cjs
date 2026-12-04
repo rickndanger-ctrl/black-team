@@ -341,7 +341,7 @@ test('open-data asks the engine for the folder, the menu opens it too, and a fai
   const request = handlers.get('black-team:request');
   assert.equal((await request(event(), 'open-data')).opened, true);
   assert.deepEqual(captured.opened, [stateDir]);
-  const openItem = captured.menu.find(item => item.label === 'Black Team Agent').submenu.find(item => item.label === 'Open data folder');
+  const openItem = captured.menu.find(item => item.label === 'Black Team Camp').submenu.find(item => item.label === 'Open data folder');
   await openItem.click();
   assert.deepEqual(captured.opened, [stateDir, stateDir]);
   world.openPathError = 'no application for folders';
