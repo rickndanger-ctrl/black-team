@@ -55,6 +55,49 @@ final class ClusterTests: XCTestCase {
                                                          contextSize: 65_536, modelGiB: 21.79))
     }
 
+    func testFastFirstGivesACPUGuestOnlyTheOverflow() throws {
+        func guest(_ id: String, chip: String, lendMB: Int, total: Int = 16384) -> ClusterPeer {
+            ClusterPeer(nodeId: id, name: id, chip: chip, totalMB: total, safeLendMB: lendMB, linkType: .wifi, clusterId: "home", state: .ready, host: "192.168.1.2", tlsPort: 1234)
+        }
+        let mini = guest("mini-2", chip: "Apple M4", lendMB: 8192)
+        let neo = guest("neo", chip: "Apple M1", lendMB: 2560, total: 8192)
+        let dell = guest("dell", chip: "Linux x86-64 CPU", lendMB: 20480, total: 47763)
+        XCTAssertTrue(dell.isCPUOnly); XCTAssertFalse(mini.isCPUOnly); XCTAssertFalse(neo.isCPUOnly)
+        let guests = [mini, dell, neo], targets = ["127.0.0.1:1111", "127.0.0.1:2222", "127.0.0.1:3333"]
+        func plan(_ order: ClusterFillOrder, model: Double = 18.5, guests: [ClusterPeer] = guests) throws -> ClusterLaunchPlan {
+            try TensorSplitPlanner.plan(hostSafeGiB: 10.5, guests: guests, rpcTargets: Array(targets.prefix(guests.count)),
+                                        contextSize: 65_536, modelGiB: model, lazyQwen4: true, fillOrder: order)
+        }
+        let caps = [8.0 * 0.9 - 0.5, 20.0 * 0.9 - 0.5, 2.5 * 0.9 - 0.5, 10.5 - 1.5]
+
+        // By memory offered, the 20 GiB CPU laptop carries about half the model.
+        let even = try plan(.proportional)
+        XCTAssertEqual(even.tensorSplit.reduce(0, +), 100)
+        XCTAssertGreaterThanOrEqual(even.tensorSplit[1], 48)
+
+        // Fast first: the Macs fill up and the laptop carries only what they cannot hold.
+        let fast = try plan(.fastFirst)
+        XCTAssertEqual(fast.tensorSplit.reduce(0, +), 100)
+        XCTAssertEqual(fast.rpcTargets, targets)
+        for (given, cap) in zip(fast.perNodeAllocatedGiB, caps) { XCTAssertLessThanOrEqual(given, cap + 1e-9) }
+        let required = 18.5 + 1.25, fastPool = caps[0] + caps[2] + caps[3]
+        XCTAssertGreaterThan(required, fastPool, "this case needs the laptop")
+        XCTAssertLessThanOrEqual(fast.perNodeAllocatedGiB[1], required - fastPool * 0.97 + 0.03 * required)
+        XCTAssertLessThan(fast.tensorSplit[1], even.tensorSplit[1] / 2)
+        XCTAssertGreaterThan(fast.tensorSplit[1], 0)
+        XCTAssertGreaterThan(fast.tensorSplit[0], even.tensorSplit[0]); XCTAssertGreaterThan(fast.tensorSplit[3], even.tensorSplit[3])
+
+        // A model the Macs can hold between them leaves the laptop empty.
+        let small = try plan(.fastFirst, model: 11.06)
+        XCTAssertEqual(small.tensorSplit[1], 0); XCTAssertEqual(small.tensorSplit.reduce(0, +), 100)
+        for (given, cap) in zip(small.perNodeAllocatedGiB, caps) { XCTAssertLessThanOrEqual(given, cap + 1e-9) }
+
+        // With no CPU-only guest the option changes nothing, and the default stays proportional.
+        XCTAssertEqual(try plan(.fastFirst, model: 11.06, guests: [mini, neo]), try plan(.proportional, model: 11.06, guests: [mini, neo]))
+        XCTAssertEqual(try TensorSplitPlanner.plan(hostSafeGiB: 10.5, guests: guests, rpcTargets: targets, contextSize: 65_536, modelGiB: 18.5, lazyQwen4: true), even)
+        // Too big for everything together is still refused.
+        XCTAssertThrowsError(try plan(.fastFirst, model: 60))
+    }
     func testWatchdog() {
         let normal = GuestMemoryWatchdog(memory: { (5 * 1024 * 1024 * 1024, 0) }, onEmergencyReclaim: {})
         XCTAssertEqual(normal.evaluate(reserveFloor: 4608*mib, leasedBytes: 2000*mib), .normal)

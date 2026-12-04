@@ -190,6 +190,10 @@ struct InstantClusterPanel: View {
             } else {
                 ForEach(lendablePeers, id: \.nodeId) { peer in peerRow(peer) }
             }
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle("Fill fast machines first", isOn: $cluster.fastFirstToggle).toggleStyle(.switch)
+                CardText("This Mac and other Macs take all they can hold. A CPU-only computer, such as a Linux laptop, gets only what is left over. Applies the next time you cluster or reload.", small: true)
+            }
             HStack(spacing: 10) {
                 Spacer()
                 if cluster.snapshot.role == .host {

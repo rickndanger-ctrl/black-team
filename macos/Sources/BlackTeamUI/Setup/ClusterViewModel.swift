@@ -15,6 +15,12 @@ final class ClusterViewModel: ObservableObject {
     @Published var lendGiB: Double = 0
     @Published var keepAwakeToggle = false
     @Published var autoReclusterToggle = true
+    /// Host choice, kept between launches: fill this Mac and GPU guests first, and give CPU-only guests the overflow.
+    @Published var fastFirstToggle = UserDefaults.standard.bool(forKey: ClusterViewModel.fastFirstKey) {
+        didSet { UserDefaults.standard.set(fastFirstToggle, forKey: ClusterViewModel.fastFirstKey) }
+    }
+    static let fastFirstKey = "cluster.fillFastMachinesFirst"
+    private var fillOrder: ClusterFillOrder { fastFirstToggle ? .fastFirst : .proportional }
     @Published var pairingEntry = ""
     @Published var introduceCode: String?
 
@@ -99,7 +105,8 @@ final class ClusterViewModel: ObservableObject {
                 let rpcTargets = try await self.reservedRPCTargets(for: peers)
                 try await coordinator.confirmAndStartHostCluster(selectedPeers: peers, rpcTargets: rpcTargets, contextSize: model.context,
                                                                   modelGiB: budget.weightsGiB, hostSafeGiB: self.localHostBudgetGiB,
-                                                                  commitmentAcknowledged: true, lazyQwen4: budget.lazyQwen4)
+                                                                  commitmentAcknowledged: true, lazyQwen4: budget.lazyQwen4,
+                                                                  fillOrder: self.fillOrder)
             }
         case .guest:
             guard let coordinator else { return }
@@ -173,7 +180,8 @@ final class ClusterViewModel: ObservableObject {
             guard let model else { throw BlackTeamError("Choose a local GGUF model before clustering.") }
             let budget = try await Task.detached { try ClusterModelBudget(model) }.value
             try await coordinator.reloadOnRemainingDevices(contextSize: model.context, modelGiB: budget.weightsGiB,
-                                                            hostSafeGiB: self.localHostBudgetGiB, lazyQwen4: budget.lazyQwen4)
+                                                            hostSafeGiB: self.localHostBudgetGiB, lazyQwen4: budget.lazyQwen4,
+                                                            fillOrder: self.fillOrder)
         }
     }
 

@@ -22,9 +22,21 @@ public struct ClusterModelBudget: Sendable {
     }
 }
 
+/// How the model is shared out. `proportional` gives every machine a share in line with the memory it offers.
+/// `fastFirst` fills the host and the GPU guests first and gives CPU-only guests just what is left over, so a
+/// large CPU guest adds room without taking work from faster machines.
+public enum ClusterFillOrder: String, Codable, Sendable { case proportional, fastFirst }
+
+extension ClusterPeer {
+    /// A guest that computes on its processor alone. The Linux guest advertises its chip as "Linux x86-64 CPU";
+    /// Apple silicon advertises its chip name ("Apple M4") and runs its share on Metal.
+    public var isCPUOnly: Bool { chip.range(of: "CPU", options: .caseInsensitive) != nil }
+}
+
 public enum TensorSplitPlanner {
     /// Targets must be local proxy endpoints in the same order as guests.
-    public static func plan(hostSafeGiB: Double, guests: [ClusterPeer], rpcTargets: [String], contextSize: Int, modelGiB: Double, lazyQwen4: Bool = false) throws -> ClusterLaunchPlan {
+    public static func plan(hostSafeGiB: Double, guests: [ClusterPeer], rpcTargets: [String], contextSize: Int, modelGiB: Double, lazyQwen4: Bool = false,
+                            fillOrder: ClusterFillOrder = .proportional) throws -> ClusterLaunchPlan {
         guard hostSafeGiB.isFinite, modelGiB.isFinite, hostSafeGiB > 0, modelGiB > 0, contextSize >= 0, guests.count == rpcTargets.count,
               rpcTargets.allSatisfy({ $0.hasPrefix("127.0.0.1:") && Int($0.dropFirst(10)).map({ (1...65535).contains($0) }) == true }) else { throw BlackTeamError("Invalid cluster plan.") }
         let contextGiB = lazyQwen4 ? Double(contextSize) / 65_536 * 1.25 : Double(contextSize) / 16_384 * 1.4
@@ -35,6 +47,31 @@ public enum TensorSplitPlanner {
         let requiredGiB = modelGiB + (lazyQwen4 ? contextGiB : 0)
         let pool = caps.reduce(0, +)
         guard pool >= requiredGiB else { throw BlackTeamError("Insufficient cluster memory after host headroom and guest safety margins.") }
+        let wifiWarning = guests.contains(where: { $0.linkType == .wifi }) ? ["Wi-Fi may be slower than a wired connection."] : []
+        if fillOrder == .fastFirst, guests.contains(where: \.isCPUOnly) {
+            let slow = guests.map(\.isCPUOnly) + [false]
+            let fastPool = zip(caps, slow).reduce(0.0) { $0 + ($1.1 ? 0 : $1.0) }
+            let slowPool = pool - fastPool
+            // Fast machines stop 3% short of full so whole-percent rounding cannot overfill one; CPU guests carry the rest.
+            let overflow = min(slowPool, max(0, requiredGiB - fastPool * 0.97))
+            let fastShare = requiredGiB - overflow
+            let targets = zip(caps, slow).map { cap, isSlow in
+                isSlow ? (slowPool > 0 ? cap / slowPool * overflow : 0) : (fastPool > 0 ? cap / fastPool * fastShare : 0)
+            }
+            var split = targets.map { Int(floor($0 / requiredGiB * 100)) }
+            // Hand out the points lost to rounding one at a time: to a fast machine with room, else to a CPU guest with room.
+            for _ in 0..<(100 - split.reduce(0, +)) {
+                let room = split.indices.map { caps[$0] - Double(split[$0] + 1) / 100 * requiredGiB }
+                let fits = split.indices.filter { room[$0] >= -1e-9 }
+                guard let pick = fits.filter({ !slow[$0] }).max(by: { room[$0] < room[$1] }) ?? fits.max(by: { room[$0] < room[$1] }) else {
+                    throw BlackTeamError("Cluster split cannot fit safely at integer precision.")
+                }
+                split[pick] += 1
+            }
+            let allocations = split.map { Double($0) / 100 * requiredGiB }
+            guard zip(allocations, caps).allSatisfy({ $0 <= $1 + 1e-9 }) else { throw BlackTeamError("Cluster split cannot fit safely at integer precision.") }
+            return ClusterLaunchPlan(rpcTargets: rpcTargets, tensorSplit: split, totalPoolGiB: pool, perNodeAllocatedGiB: allocations, warnings: wifiWarning)
+        }
         // Integer weights are rounded downward for guests; the host receives the remainder.
         // Reject a plan if rounding would exceed the host budget, rather than oversubscribe.
         let weights = caps.dropLast().map { Int(floor($0 / pool * 100)) }
@@ -42,6 +79,6 @@ public enum TensorSplitPlanner {
         let allocations = split.map { Double($0) / 100 * requiredGiB }
         guard zip(allocations, caps).allSatisfy({ $0 <= $1 + 1e-9 }) else { throw BlackTeamError("Cluster split cannot fit safely at integer precision.") }
         return ClusterLaunchPlan(rpcTargets: rpcTargets, tensorSplit: split, totalPoolGiB: pool, perNodeAllocatedGiB: allocations,
-                                 warnings: guests.contains(where: { $0.linkType == .wifi }) ? ["Wi-Fi may be slower than a wired connection."] : [])
+                                 warnings: wifiWarning)
     }
 }
