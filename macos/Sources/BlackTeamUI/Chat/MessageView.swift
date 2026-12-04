@@ -56,36 +56,44 @@ struct MessageView: View, Equatable {
         .accessibilityElement(children: .contain)
     }
 
-    /// Open text directly on the canvas — no bubble, no border, no shadow, no sender header.
+    /// Open text directly on the canvas — no bubble, no border, no shadow, with the little `/blackteam` mascot perched beside replies.
     private var modelBlock: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            if !message.thinking.isEmpty {
-                BTPlainDetails(title: "Reasoning") {
-                    Text(message.thinking).btBody(12, 1.8, theme.muted).padding(.top, 10)
+        let showingLiveMascot = message.state == "writing" && liveActivity != nil
+        return HStack(alignment: .top, spacing: 11) {
+            if !showingLiveMascot {
+                BlackTeamMascot(size: 26, animated: false, wearingShades: false)
+                    .padding(.top, 1)
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                if !message.thinking.isEmpty {
+                    BTPlainDetails(title: "Reasoning") {
+                        Text(message.thinking).btBody(12, 1.8, theme.muted).padding(.top, 10)
+                    }
+                    .padding(.bottom, 14)
                 }
-                .padding(.bottom, 14)
+                if message.state == "writing", let liveActivity {
+                    ShadowThinkingStatus(activity: liveActivity, seed: message.id)
+                        .padding(.bottom, message.content.isEmpty ? 0 : 10)
+                }
+                if !message.content.isEmpty {
+                    MarkdownView(message.content)
+                } else if !showingLiveMascot {
+                    Text(message.state == "writing" ? "\u{2026}" : "No response text.")
+                        .btBody(13, 1.8, theme.ink).textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if !message.recalled.isEmpty {
+                    Text("Memory used: \(unique(message.recalled.map(\.title)).joined(separator: ", "))")
+                        .font(BTFont.mono(10)).tracking(0.4).foregroundStyle(theme.faint).padding(.top, 10)
+                        .help(message.recalled.map { "\($0.title): \($0.text)" }.joined(separator: "\n"))
+                }
+                if !message.changes.isEmpty { ChangesView(changes: message.changes, busy: busy) { model.undo($0) }.padding(.top, 14) }
+                if !message.events.isEmpty { WorkLogView(events: message.events).padding(.top, 14) }
+                ForEach(message.artifacts) { file in FileCard(file: file, model: model).padding(.top, 14) }
+                if message.state == "done" { WorkSummaryBadge(message: message, model: model) }
+                footer
             }
-            if message.state == "writing", let liveActivity {
-                ShadowThinkingStatus(activity: liveActivity, seed: message.id)
-                    .padding(.bottom, message.content.isEmpty ? 0 : 10)
-            }
-            if !message.content.isEmpty {
-                MarkdownView(message.content)
-            } else if !(message.state == "writing" && liveActivity != nil) {
-                Text(message.state == "writing" ? "\u{2026}" : "No response text.")
-                    .btBody(13, 1.8, theme.ink).textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            if !message.recalled.isEmpty {
-                Text("Memory used: \(unique(message.recalled.map(\.title)).joined(separator: ", "))")
-                    .font(BTFont.mono(10)).tracking(0.4).foregroundStyle(theme.faint).padding(.top, 10)
-                    .help(message.recalled.map { "\($0.title): \($0.text)" }.joined(separator: "\n"))
-            }
-            if !message.changes.isEmpty { ChangesView(changes: message.changes, busy: busy) { model.undo($0) }.padding(.top, 14) }
-            if !message.events.isEmpty { WorkLogView(events: message.events).padding(.top, 14) }
-            ForEach(message.artifacts) { file in FileCard(file: file, model: model).padding(.top, 14) }
-            if message.state == "done" { WorkSummaryBadge(message: message, model: model) }
-            footer
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)

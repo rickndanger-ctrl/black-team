@@ -22,7 +22,6 @@ struct CampMain: View {
                 if model.campPage == .chat {
                     HStack(alignment: .top, spacing: 0) {
                         VStack(alignment: .leading, spacing: 0) {
-                            ClusterLockBanner(model: model)
                             Banners(model: model, camp: true)
                             JobNotice(model: model)
                             if let approval = model.status?.job?.approval { DecisionCard(model: model, approval: approval) }

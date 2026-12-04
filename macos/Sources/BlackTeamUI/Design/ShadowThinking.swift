@@ -404,17 +404,39 @@ struct ShadowThinkingStatus: View {
         HStack(spacing: 11) {
             BlackTeamMascot(size: 34, animated: activity.glowing && usesWittyStatus, wearingShades: usesWittyStatus)
             if usesWittyStatus && !flatLayout {
-                TimelineView(.animation(minimumInterval: 1.0 / 20.0)) { context in
+                TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { context in
                     let elapsed = max(0, context.date.timeIntervalSince(startedAt))
-                    let step = Int(elapsed / 2.8)
+                    let step = Int(elapsed / 3.2)
                     let phrase = ShadowThinkingCatalog.phrase(at: step, seed: seed)
-                    let pulse = 0.48 + 0.52 * (0.5 + 0.5 * sin(elapsed * 3.4))
+                    // Smooth traveling shimmer wave sweeping left-to-right across the text every ~1.8s
+                    let waveProgress = (elapsed.truncatingRemainder(dividingBy: 1.85)) / 1.85
+                    let center = -0.35 + waveProgress * 1.7
+                    let baseColor = theme.accent.opacity(0.42)
+                    let peakColor = theme.isDark ? Color(red: 0.99, green: 0.92, blue: 0.84) : theme.accent
                     Text(phrase)
                         .font(BTFont.mono(11.5, .medium))
-                        .foregroundStyle(theme.accent.opacity(pulse))
+                        .foregroundStyle(baseColor)
+                        .overlay {
+                            GeometryReader { geo in
+                                LinearGradient(
+                                    stops: [
+                                        .init(color: .clear, location: max(0, center - 0.24)),
+                                        .init(color: peakColor, location: min(1, max(0, center))),
+                                        .init(color: .clear, location: min(1, center + 0.24)),
+                                    ],
+                                    startPoint: .leading,
+                                    endPoint: .trailing
+                                )
+                                .frame(width: geo.size.width, height: geo.size.height)
+                            }
+                            .mask(
+                                Text(phrase)
+                                    .font(BTFont.mono(11.5, .medium))
+                            )
+                        }
                         .id(phrase)
                         .transition(.opacity)
-                        .animation(.easeInOut(duration: 0.25), value: phrase)
+                        .animation(.easeInOut(duration: 0.28), value: phrase)
                 }
             } else {
                 Text(usesWittyStatus ? ShadowThinkingCatalog.phrase(at: 0, seed: seed) : activity.label)

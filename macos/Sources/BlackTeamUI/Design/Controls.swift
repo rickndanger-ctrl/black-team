@@ -69,21 +69,21 @@ struct BTButtonStyle: ButtonStyle {
         private var ink: Color {
             switch kind {
             case .primary: return theme.btnPrimaryInk
-            case .danger: return theme.bad
+            case .danger: return theme.accent
             default: return theme.ink
             }
         }
         private var fill: Color {
             switch kind {
             case .primary: return hover ? theme.btnPrimaryHover : theme.btnPrimaryBg
-            case .danger: return theme.badBg
+            case .danger: return hover ? theme.surface2 : theme.field
             default: return hover ? theme.surface2 : theme.surface2.opacity(0.85)
             }
         }
         private var border: Color {
             switch kind {
             case .primary: return theme.btnPrimaryLine
-            case .danger: return theme.badLine
+            case .danger: return hover ? theme.accent.opacity(0.5) : theme.line2
             default: return theme.line
             }
         }
@@ -203,9 +203,9 @@ struct BTStatusPill: View {
     private var colors: (ink: Color, bg: Color, line: Color) {
         switch kind {
         case .neutral: return (theme.ink2, .clear, theme.line2)
-        case .ok: return (theme.ok, theme.okBg, theme.okLine)
-        case .warn: return (theme.warn, theme.warnBg, theme.warnLine)
-        case .bad: return (theme.bad, theme.badBg, theme.badLine)
+        case .ok: return (theme.ink, theme.field, theme.line2)
+        case .warn: return (theme.accent, theme.field, theme.line2)
+        case .bad: return (theme.accent, theme.field, theme.line2)
         }
     }
 }
@@ -380,30 +380,31 @@ struct BTBanner: View {
     @Environment(\.btTheme) private var theme
 
     var body: some View {
-        HStack(alignment: .center, spacing: 14) {
-            Text(message).btBody(12, 1.6, colors.ink)
+        HStack(alignment: .center, spacing: 12) {
+            Circle().fill(dotColor).frame(width: 6, height: 6)
+            Text(message).btBody(12, 1.6, theme.ink)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .textSelection(.enabled)
             if let onDismiss {
                 Button(action: onDismiss) {
-                    Text("\u{00D7}").font(BTFont.body(16)).foregroundStyle(colors.ink).opacity(0.7).frame(width: 26, height: 26).contentShape(Rectangle())
+                    Text("\u{00D7}").font(BTFont.body(16)).foregroundStyle(theme.muted).frame(width: 26, height: 26).contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Dismiss")
             }
         }
-        .padding(.horizontal, 17).padding(.vertical, 14)
-        .background(RoundedRectangle(cornerRadius: Theme.radius).fill(colors.bg))
-        .overlay(RoundedRectangle(cornerRadius: Theme.radius).stroke(colors.line, lineWidth: 1))
+        .padding(.horizontal, 15).padding(.vertical, 12)
+        .background(RoundedRectangle(cornerRadius: Theme.radius).fill(theme.surface2))
+        .overlay(RoundedRectangle(cornerRadius: Theme.radius).stroke(theme.line, lineWidth: 1))
         .accessibilityElement(children: .combine)
     }
 
-    private var colors: (ink: Color, bg: Color, line: Color) {
+    private var dotColor: Color {
         switch kind {
-        case .notice: return (theme.ink, theme.surface2, theme.line2)
-        case .ok: return (theme.ok, theme.okBg, theme.okLine)
-        case .warn: return (theme.warn, theme.warnBg, theme.warnLine)
-        case .error: return (theme.bad, theme.badBg, theme.badLine)
+        case .notice: return theme.muted
+        case .ok: return theme.accent
+        case .warn: return theme.accent
+        case .error: return theme.bad
         }
     }
 }

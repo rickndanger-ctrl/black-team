@@ -41,7 +41,7 @@ struct InstantClusterPanel: View {
         let isGuest = cluster.snapshot.role == .guest
         let isHost = cluster.snapshot.role == .host
         let isActive = isGuest || isHost
-        let dotColor = isActive ? theme.ok : theme.faint
+        let dotColor = isActive ? theme.accent : theme.faint
         let titleText: String = {
             if isGuest { return String(format: "CONNECTED \u{00B7} Lending %.1f GB to Host", cluster.lendGiB) }
             if isHost {
@@ -56,9 +56,9 @@ struct InstantClusterPanel: View {
             return "Trusted pairings stay saved. Pick a mode below when you want to connect."
         }()
         return HStack(spacing: 12) {
-            Circle().fill(dotColor).frame(width: 9, height: 9)
+            Circle().fill(dotColor).frame(width: 8, height: 8)
             VStack(alignment: .leading, spacing: 2) {
-                Text(titleText).font(BTFont.mono(11, .semibold)).foregroundStyle(isActive ? theme.ok : theme.ink2)
+                Text(titleText).font(BTFont.mono(11, .semibold)).foregroundStyle(isActive ? theme.ink : theme.ink2)
                 Text(subtitleText).btBody(11, 1.4, theme.muted)
             }
             Spacer(minLength: 8)
@@ -73,8 +73,8 @@ struct InstantClusterPanel: View {
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 12)
-        .background(RoundedRectangle(cornerRadius: 9).fill(isActive ? theme.okBg : theme.field))
-        .overlay(RoundedRectangle(cornerRadius: 9).stroke(isActive ? theme.okLine : theme.line, lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: 9).fill(theme.field))
+        .overlay(RoundedRectangle(cornerRadius: 9).stroke(isActive ? theme.accent.opacity(0.45) : theme.line, lineWidth: 1))
     }
 
     // MARK: Pool bar
@@ -300,9 +300,9 @@ struct InstantClusterPanel: View {
 
     private func zoneColors(_ zone: LendZone) -> (ink: Color, bg: Color, line: Color) {
         switch zone {
-        case .safe: return (theme.ok, theme.okBg, theme.okLine)
-        case .optimal: return (theme.accent2, theme.accent2.opacity(0.14), theme.accent2.opacity(0.4))
-        case .pushing: return (theme.warn, theme.warnBg, theme.warnLine)
+        case .safe: return (theme.ink, theme.field, theme.line2)
+        case .optimal: return (theme.accent, theme.field, theme.accent.opacity(0.45))
+        case .pushing: return (theme.accent, theme.field, theme.line2)
         }
     }
 
@@ -396,6 +396,48 @@ struct ClusterCommitmentSheet: View {
                 Text(title).font(BTFont.body(14, .semibold)).foregroundStyle(theme.ink)
                 Text(body).btBody(12.5, 1.6, theme.muted)
             }
+        }
+    }
+}
+
+/// Compact, zero-clutter cluster status strip tucked quietly inside the left sidebar when a cluster is live.
+struct SidebarClusterRow: View {
+    @ObservedObject var model: AppModel
+    @ObservedObject private var cluster: ClusterViewModel
+    @Environment(\.btTheme) private var theme
+
+    init(model: AppModel) {
+        self.model = model
+        _cluster = ObservedObject(wrappedValue: model.cluster)
+    }
+
+    var body: some View {
+        let isHost = cluster.snapshot.role == .host
+        let isGuest = cluster.snapshot.role == .guest
+        if isHost || isGuest {
+            HStack(spacing: 8) {
+                Circle().fill(theme.accent).frame(width: 6, height: 6)
+                Button { model.showCamp(.models) } label: {
+                    Text(isHost ? "Cluster \u{00B7} \(cluster.snapshot.activePeers.count + 1) Macs" : String(format: "Lending %.1f GB", cluster.lendGiB))
+                        .font(BTFont.mono(10.5, .medium))
+                        .foregroundStyle(theme.ink)
+                        .lineLimit(1)
+                }
+                .buttonStyle(.plain)
+                Spacer(minLength: 4)
+                Button("Stop") {
+                    Task {
+                        if isHost { await cluster.stopHosting() } else { await cluster.stopLending() }
+                    }
+                }
+                .font(BTFont.mono(10))
+                .foregroundStyle(theme.muted)
+                .buttonStyle(.plain)
+                .help(isHost ? "Disconnect cluster" : "Stop lending & reclaim RAM")
+            }
+            .padding(.horizontal, 10).padding(.vertical, 7)
+            .background(RoundedRectangle(cornerRadius: 7).fill(theme.field))
+            .overlay(RoundedRectangle(cornerRadius: 7).stroke(theme.line, lineWidth: 1))
         }
     }
 }
