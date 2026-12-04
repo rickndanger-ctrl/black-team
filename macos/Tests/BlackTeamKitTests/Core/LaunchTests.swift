@@ -3,6 +3,19 @@ import XCTest
 
 private let MAINLINE = "-t, --threads N\n-tb, --threads-batch N\n-b, --batch-size N\n-ub, --ubatch-size N\n-cram, --cache-ram N\n-fa, --flash-attn [on|off|auto]\n-ctk, --cache-type-k TYPE\n-ctv, --cache-type-v TYPE\n-mm, --mmproj FILE\n--mmproj-offload, --no-mmproj-offload\n--jinja, --no-jinja\n--spec-draft-model, -md, --model-draft FNAME\n--spec-type none,draft-simple,draft-eagle3,draft-mtp,ngram-simple\n"
 private let FORK = "--host HOST\n--port PORT\n-t, --threads N\n-tb, --threads-batch N\n-b, --batch-size N\n-ub, --ubatch-size N\n-np, --parallel N\n--cache-ram N\n-fa, --flash-attn [on|off|auto]\n-ctk, --cache-type-k TYPE\n-ctv, --cache-type-v TYPE\n--mmproj FILE\n--no-mmproj-offload\n--jinja\n--api-key-file FNAME\n--webui NAME controls which webui to server: none, auto\n-md, --model-draft FNAME\n--spec-type SPEC[:k=v,...] canonical speculative stage entry.\n  examples: --spec-type mtp:n_max=1,p_min=0.0\n"
+private let QWEN4_CLUSTER = FORK + """
+--rpc SERVERS
+--tensor-split PROPORTIONS
+--device DEVICES
+--split-mode {none,layer,row,tensor}
+--n-gpu-layers N
+--alias NAME
+--load-mode MODE
+--lazy-mode MODE
+--ctx-checkpoints N
+--no-warmup
+
+"""
 private let GiB = 1024 * 1024 * 1024
 
 private func baseModel() -> ModelConfig {
@@ -76,6 +89,53 @@ final class LaunchTests: XCTestCase {
         XCTAssertEqual(after(intel, "--n-gpu-layers"), "0")
         let ngl = planLaunch(model: baseModel(), port: 5, keyFile: "/k", help: FORK + "-ngl, --gpu-layers N\n", appleSilicon: true)
         XCTAssertEqual(after(ngl, "-ngl"), "999")
+    }
+
+    func testQwen4MetalClusterUsesTheRuntimeOptionsAndGuestFirstOrder() {
+        let targets = ["127.0.0.1:51021", "127.0.0.1:51022"]
+        let cluster = ClusterLaunchPlan(rpcTargets: targets, tensorSplit: [15, 25, 60], totalPoolGiB: 30, perNodeAllocatedGiB: [3, 5, 12])
+        let plan = planLaunch(model: baseModel(), port: 5000, keyFile: "/k", help: QWEN4_CLUSTER + "--reasoning-effort LEVEL: low or high",
+                              appleSilicon: true, cluster: cluster, modelArchitecture: "qwen4exp")
+        XCTAssertNil(plan.refusal)
+        let expected = [
+            "--rpc": targets.joined(separator: ","), "--device": "RPC0,RPC1,MTL0", "--split-mode": "layer",
+            "--tensor-split": "15,25,60", "--load-mode": "mmap", "--lazy-mode": "on",
+            "--batch-size": "128", "--ubatch-size": "64", "--flash-attn": "on",
+            "--cache-type-k": "q8_0", "--cache-type-v": "q8_0", "--cache-ram": "0", "--ctx-checkpoints": "0",
+            "--reasoning-effort": "low",
+        ]
+        for (flag, value) in expected { XCTAssertEqual(after(plan, flag), value, flag) }
+        XCTAssertTrue(plan.args.contains("--no-warmup"))
+        XCTAssertEqual(plan.args.filter { $0 == "--cache-ram" }.count, 1)
+    }
+
+    func testQwen4ClusterRejectsIncompatibleRuntimeAndDoesNotRequireReasoningEffort() {
+        let cluster = ClusterLaunchPlan(rpcTargets: ["127.0.0.1:51021"], tensorSplit: [40, 60], totalPoolGiB: 30, perNodeAllocatedGiB: [8, 12])
+        let plan = planLaunch(model: baseModel(), port: 5000, keyFile: "/k", help: QWEN4_CLUSTER,
+                              appleSilicon: true, cluster: cluster, modelArchitecture: "qwen4exp")
+        XCTAssertNil(plan.refusal)
+        XCTAssertFalse(plan.args.contains("--reasoning-effort"))
+
+        let oldHelp = QWEN4_CLUSTER.replacingOccurrences(of: "--lazy-mode MODE", with: "")
+        let unsupported = planLaunch(model: baseModel(), port: 5000, keyFile: "/k", help: oldHelp,
+                                     appleSilicon: true, cluster: cluster, modelArchitecture: "qwen4exp")
+        XCTAssertTrue(unsupported.refusal?.contains("--lazy-mode") == true)
+        XCTAssertTrue(unsupported.args.isEmpty)
+    }
+
+    func testOrdinaryLaunchesDoNotUseTheQwen4ClusterOptions() {
+        var model = baseModel()
+        model.file = "/models/Qwen4-renamed.gguf"
+        let cluster = ClusterLaunchPlan(rpcTargets: ["127.0.0.1:51021"], tensorSplit: [40, 60], totalPoolGiB: 30, perNodeAllocatedGiB: [8, 12])
+        let other = planLaunch(model: model, port: 5000, keyFile: "/k", help: QWEN4_CLUSTER,
+                               appleSilicon: true, cluster: cluster, modelArchitecture: "qwen35")
+        let standalone = planLaunch(model: model, port: 5000, keyFile: "/k", help: QWEN4_CLUSTER, appleSilicon: true, modelArchitecture: "qwen4exp")
+        for plan in [other, standalone] {
+            XCTAssertNil(plan.refusal)
+            XCTAssertFalse(plan.args.contains("--lazy-mode"))
+            XCTAssertFalse(plan.args.contains("--device"))
+            XCTAssertEqual(after(plan, "--cache-ram"), "1024")
+        }
     }
 
     func testSuggestedContextFollowsTrainingLengthAndMemoryLeft() {
