@@ -99,10 +99,10 @@ const shownProblems = () => page.run(`[...document.querySelectorAll('[role=alert
 try {
   page = await connect();
   const version = JSON.parse(fs.readFileSync(options.app ? path.join(path.dirname(fs.realpathSync(command)), '../share/black-team/current/resources/app/package.json') : path.join(repo, 'package.json'), 'utf8')).version;
-  console.log(`== Black Team Agent window ${version} on ${os.type()} ${os.arch()}, data: ${fresh ? 'a fresh folder' : data}`);
+  console.log(`== Black Team Camp window ${version} on ${os.type()} ${os.arch()}, data: ${fresh ? 'a fresh folder' : data}`);
 
-  const opened = await until(() => page.run(`Boolean(document.querySelector('[aria-label="Main navigation"]')) && document.body.innerText.includes('BLACK TEAM AGENT')`), 20000);
-  if (opened) pass('the window opens on the command center'); else fail('the window opens on the command center', await page.run(`document.body.innerText.slice(0, 200)`));
+  const opened = await until(() => page.run(`Boolean(document.querySelector('[aria-label="Main navigation"]')) && document.title === 'Black Team Camp' && Boolean(document.querySelector('.camp-toolbar'))`), 20000);
+  if (opened) pass('the Camp window opens'); else fail('the Camp window opens', await page.run(`document.body.innerText.slice(0, 200)`));
 
   let state = await status();
   if (state.version === version) pass(`the window reports version ${version}`); else fail('the window reports its version', `it says ${state.version}, the package says ${version}`);
