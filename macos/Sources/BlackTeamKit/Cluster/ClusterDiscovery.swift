@@ -13,7 +13,9 @@ public struct ClusterDiscoverySnapshot: Equatable, Sendable {
 }
 
 #if canImport(Network)
+import Darwin
 import Network
+import dnssd
 
 /// Finds other Black Team Macs on the LAN (`_blackteam-rpc._tcp`) and, separately, advertises this one. Only
 /// numeric private IPv4 endpoints are ever surfaced (`isPrivateClusterAddress`); anything else is dropped before
@@ -23,6 +25,7 @@ public actor ClusterDiscovery {
     private var browser: NWBrowser?
     private var listener: NWListener?
     private var peersByEndpoint: [String: ClusterPeer] = [:]
+    private var browseRevision = 0
     private var localNetworkDenied = false
     private var onChange: (@Sendable (ClusterDiscoverySnapshot) -> Void)?
 
@@ -56,6 +59,7 @@ public actor ClusterDiscovery {
     }
 
     public func stopBrowsing() {
+        browseRevision += 1
         browser?.cancel()
         browser = nil
         peersByEndpoint = [:]
@@ -71,6 +75,7 @@ public actor ClusterDiscovery {
         case .ready:
             localNetworkDenied = false
         case .failed:
+            browseRevision += 1
             peersByEndpoint = [:]
             publish()
         default:
@@ -87,18 +92,40 @@ public actor ClusterDiscovery {
     }
 
     private func handleResults(_ results: Set<NWBrowser.Result>) async {
-        var next: [String: ClusterPeer] = [:]
-        for result in results {
-            guard case .bonjour(let record) = result.metadata else { continue }
-            guard let host = await resolvedHost(for: result.endpoint), isPrivateClusterAddress(host) else { continue }
-            guard let peer = ClusterTXT.decode(Self.syntheticTXTData(record), host: host) else { continue }
-            next[endpointKey(result.endpoint)] = peer
+        guard browser != nil else { return }
+        browseRevision += 1
+        let revision = browseRevision
+        let next = await withTaskGroup(of: (String, ClusterPeer?).self, returning: [String: ClusterPeer].self) { group in
+            for result in results {
+                group.addTask { (String(describing: result.endpoint), await self.resolvePeer(result)) }
+            }
+            var peers: [String: ClusterPeer] = [:]
+            for await (endpoint, peer) in group {
+                peers[endpoint] = peer
+            }
+            return peers
         }
+        guard revision == browseRevision else { return }
         peersByEndpoint = next
         publish()
     }
 
-    private func endpointKey(_ endpoint: NWEndpoint) -> String { "\(endpoint)" }
+    private func resolvePeer(_ result: NWBrowser.Result) async -> ClusterPeer? {
+        guard case .bonjour(let record) = result.metadata,
+              var peer = ClusterTXT.decode(Self.syntheticTXTData(record), host: "") else { return nil }
+        if let host = await resolvedHost(for: result.endpoint), isPrivateClusterAddress(host) {
+            peer.host = host
+            return peer
+        }
+        guard case let .service(name, type, domain, interface) = result.endpoint,
+              domain.lowercased() == "local." || domain.lowercased() == "local",
+              let directEndpoint = await BonjourIPv4Lookup.resolve(name: name, type: type, domain: domain,
+                                                                  interfaceIndex: interface.map { UInt32($0.index) } ?? 0,
+                                                                  queue: queue),
+              let host = await resolvedHost(for: directEndpoint), isPrivateClusterAddress(host) else { return nil }
+        peer.host = host
+        return peer
+    }
 
     /// Dials the service briefly over IPv4 to learn its resolved numeric address, then closes. No model bytes travel here.
     private func resolvedHost(for endpoint: NWEndpoint) async -> String? {
@@ -196,6 +223,73 @@ public actor ClusterDiscovery {
 
     private func publish() {
         onChange?(snapshot())
+    }
+}
+
+/// Resolve mDNS on its advertised interface, then let IP routing choose the
+/// interface to reach it. A local advertisement can name a Tailscale address.
+private final class BonjourIPv4Lookup: @unchecked Sendable {
+    private var serviceRef: DNSServiceRef?
+    private var addressRef: DNSServiceRef?
+    private var port: NWEndpoint.Port?
+    private let queue: DispatchQueue
+    private var continuation: CheckedContinuation<NWEndpoint?, Never>?
+
+    private init(queue: DispatchQueue, continuation: CheckedContinuation<NWEndpoint?, Never>) {
+        self.queue = queue
+        self.continuation = continuation
+    }
+
+    static func resolve(name: String, type: String, domain: String, interfaceIndex: UInt32, queue: DispatchQueue) async -> NWEndpoint? {
+        await withCheckedContinuation { continuation in
+            let lookup = BonjourIPv4Lookup(queue: queue, continuation: continuation)
+            queue.async {
+                lookup.startService(name: name, type: type, domain: domain, interfaceIndex: interfaceIndex)
+                queue.asyncAfter(deadline: .now() + 2) { lookup.finish(nil) }
+            }
+        }
+    }
+
+    private func startService(name: String, type: String, domain: String, interfaceIndex: UInt32) {
+        let result = DNSServiceResolve(&serviceRef, 0, interfaceIndex, name, type, domain, {
+            _, _, interfaceIndex, error, _, hostname, port, _, _, context in
+            guard let context else { return }
+            let lookup = Unmanaged<BonjourIPv4Lookup>.fromOpaque(context).takeUnretainedValue()
+            guard error == kDNSServiceErr_NoError, let hostname else { lookup.finish(nil); return }
+            lookup.startAddress(hostname: String(cString: hostname), port: UInt16(bigEndian: port), interfaceIndex: interfaceIndex)
+        }, Unmanaged.passUnretained(self).toOpaque())
+        guard result == kDNSServiceErr_NoError, let serviceRef,
+              DNSServiceSetDispatchQueue(serviceRef, queue) == kDNSServiceErr_NoError else { finish(nil); return }
+    }
+
+    private func startAddress(hostname: String, port: UInt16, interfaceIndex: UInt32) {
+        guard addressRef == nil, hostname.lowercased().hasSuffix(".local."), port > 0,
+              let endpointPort = NWEndpoint.Port(rawValue: port) else { return }
+        self.port = endpointPort
+        let result = DNSServiceGetAddrInfo(&addressRef, 0, interfaceIndex, DNSServiceProtocol(kDNSServiceProtocol_IPv4), hostname, {
+            _, flags, _, error, _, address, _, context in
+            guard let context else { return }
+            let lookup = Unmanaged<BonjourIPv4Lookup>.fromOpaque(context).takeUnretainedValue()
+            guard error == kDNSServiceErr_NoError else { lookup.finish(nil); return }
+            guard flags & DNSServiceFlags(kDNSServiceFlagsAdd) != 0,
+                  let address, address.pointee.sa_family == AF_INET, let port = lookup.port else { return }
+            var ipv4 = address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
+            var buffer = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+            guard inet_ntop(AF_INET, &ipv4, &buffer, socklen_t(buffer.count)) != nil else { return }
+            let host = String(cString: buffer)
+            guard isPrivateClusterAddress(host) else { return }
+            lookup.finish(.hostPort(host: NWEndpoint.Host(host), port: port))
+        }, Unmanaged.passUnretained(self).toOpaque())
+        guard result == kDNSServiceErr_NoError, let addressRef,
+              DNSServiceSetDispatchQueue(addressRef, queue) == kDNSServiceErr_NoError else { finish(nil); return }
+    }
+
+    private func finish(_ endpoint: NWEndpoint?) {
+        guard let continuation else { return }
+        self.continuation = nil
+        if let addressRef { DNSServiceRefDeallocate(addressRef); self.addressRef = nil }
+        if let serviceRef { DNSServiceRefDeallocate(serviceRef); self.serviceRef = nil }
+        continuation.resume(returning: endpoint)
     }
 }
 
