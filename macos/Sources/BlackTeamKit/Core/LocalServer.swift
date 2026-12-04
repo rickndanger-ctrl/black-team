@@ -172,8 +172,7 @@ public func localEndpoint(_ value: String) throws -> String {
               (part.count == 1 || part.first != "0"), let n = Int(part), n <= 255 else { return nil }
         return n
     }
-    let privateIPv4 = ip.count == 4 && (ip[0] == 127 || ip[0] == 10 || (ip[0] == 192 && ip[1] == 168)
-        || (ip[0] == 172 && (16...31).contains(ip[1])) || (ip[0] == 100 && (64...127).contains(ip[1])))
+    let privateIPv4 = (ip.count == 4 && ip[0] == 127) || isPrivateClusterAddress(host)
     guard scheme.lowercased() == "http", (["localhost", "[::1]", "::1"].contains(host) || privateIPv4),
           let port = parts.port, port != 80, ["/v1", "/v1/"].contains(parts.path),
           parts.user == nil, parts.password == nil, parts.query == nil, parts.fragment == nil else {

@@ -25,6 +25,7 @@ public struct LlamaSupport: Equatable, Sendable {
     /// "--n-gpu-layers", "-ngl" or "" when the build has no GPU flag.
     public var gpuLayers = ""
     public var mtpHeads = false
+    public var rpc = false, tensorSplit = false
 }
 
 public func supportOf(_ help: String = "") -> LlamaSupport {
@@ -54,6 +55,7 @@ public func supportOf(_ help: String = "") -> LlamaSupport {
     support.webui = !known || has("--no-webui") ? "flag" : has("--webui") ? "value" : ""
     support.alias = !known || has("--alias")
     support.gpuLayers = !known || has("--n-gpu-layers") ? "--n-gpu-layers" : has("-ngl") ? "-ngl" : ""
+    support.rpc = has("--rpc"); support.tensorSplit = has("--tensor-split")
     support.mtpHeads = has("--spec-type") && contains(#"(^|\s)mtp:"#)
     return support
 }
@@ -74,7 +76,7 @@ public struct LaunchPlan: Equatable, Sendable {
 
 /// The llama-server command line for a model. `appleSilicon` is passed in (not detected) to keep
 /// this pure: the Metal build then puts every layer on the GPU unless the model sets a count.
-public func planLaunch(model: ModelConfig, port: Int, keyFile: String, cores: Int = 4, help: String = "", appleSilicon: Bool = false) -> LaunchPlan {
+public func planLaunch(model: ModelConfig, port: Int, keyFile: String, cores: Int = 4, help: String = "", appleSilicon: Bool = false, cluster: ClusterLaunchPlan? = nil) -> LaunchPlan {
     let support = supportOf(help)
     let gpuLayers = model.gpuLayers > 0 ? model.gpuLayers : (appleSilicon && !support.gpuLayers.isEmpty ? 999 : 0)
     let cpuOnly = gpuLayers == 0
@@ -111,6 +113,12 @@ public func planLaunch(model: ModelConfig, port: Int, keyFile: String, cores: In
             args += ["--spec-type", "mtp:n_max=2,p_min=0.0"]
             features.append("MTP")
         }
+    }
+    if let cluster, !cluster.rpcTargets.isEmpty, support.rpc {
+        args += ["--rpc", cluster.rpcTargets.joined(separator: ",")]
+        if support.tensorSplit { args += ["--tensor-split", cluster.tensorSplit.map(String.init).joined(separator: ",")] }
+        let count = cluster.rpcTargets.count
+        features.append("cluster (\(count) peer\(count == 1 ? "" : "s"))")
     }
     return LaunchPlan(args: args, features: features, support: support)
 }

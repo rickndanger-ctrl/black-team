@@ -63,10 +63,12 @@ public typealias ProcessSpawner = @Sendable (ProcessLaunch, @escaping @Sendable 
 /// llama.cpp options that could enable public listeners, remote models, RPC, or tools. The Linux
 /// list also kept library paths and CUDA/HIP/XDG names; the official macOS llama.cpp build finds its
 /// dylibs beside the executable through rpath, so no DYLD_* variable is passed on.
-public func runtimeEnvironment(_ source: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
-    source.filter { key, _ in
+public func runtimeEnvironment(_ source: [String: String] = ProcessInfo.processInfo.environment, enableClusterRPC: Bool = false) -> [String: String] {
+    var result = source.filter { key, _ in
         key.range(of: #"^(?:PATH|HOME|LANG|LC_[A-Z_]+|TMPDIR)$"#, options: .regularExpression) != nil
     }
+    if enableClusterRPC { result["GGML_RPC_NO_RDMA"] = "1" }
+    return result
 }
 
 /// A free loopback port: bound, read and released again.
@@ -365,6 +367,8 @@ public actor ModelRuntime {
     private var features: [String] = []
     private var helpCache: [String: String] = [:] // help text by executable and modification time, read once per build
     private var pendingApproval: StopApproval?
+    /// Set by Instant Cluster before a start; nil runs the model alone. `start()` reads it once, when it builds the launch plan.
+    private var activeClusterPlan: ClusterLaunchPlan?
     private var generation = 0
     private var operationNumber = 0
     private var startTask: (number: Int, task: Task<String, Error>)?
@@ -390,6 +394,12 @@ public actor ModelRuntime {
 
     /// Ends every model process Black Team started. Call when the app terminates; also runs at process exit.
     public nonisolated static func terminateOwnedProcesses() { ChildRegistry.shared.terminateAll() }
+
+    /// Instant Cluster's current plan for the next start, or nil to run the model alone. Changing it does not
+    /// itself reload a running model; the caller stops and starts the runtime to apply it.
+    public func setClusterPlan(_ plan: ClusterLaunchPlan?) {
+        activeClusterPlan = plan
+    }
 
     public func status() -> RuntimeStatus {
         RuntimeStatus(state: state, ready: state == .ready, busy: busy, error: error, name: name, port: port,
@@ -535,13 +545,16 @@ public actor ModelRuntime {
             credentialDirectory = credentials.directory
             let help = await helpFor(model.runtime)
             try assertCurrent(generation)
-            let plan = planLaunch(model: model, port: chosenPort, keyFile: credentials.file, cores: cores(), help: help, appleSilicon: appleSilicon)
+            let cluster = activeClusterPlan
+            let plan = planLaunch(model: model, port: chosenPort, keyFile: credentials.file, cores: cores(), help: help, appleSilicon: appleSilicon, cluster: cluster)
             features = plan.features
             let owned = OwnedLaunch(credentialDirectory: credentials.directory)
             launch = owned
+            var env = environment()
+            if cluster != nil { env["GGML_RPC_NO_RDMA"] = "1" }
             let process: ModelProcess
             do {
-                process = try spawn(ProcessLaunch(executable: model.runtime, arguments: plan.args, environment: environment())) { [weak self] exit in
+                process = try spawn(ProcessLaunch(executable: model.runtime, arguments: plan.args, environment: env)) { [weak self] exit in
                     Task { await self?.finish(owned, exit) }
                 }
             } catch {

@@ -1,0 +1,493 @@
+import Foundation
+#if canImport(CryptoKit)
+import CryptoKit
+#else
+import Crypto
+#endif
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
+
+// Moves `llama-rpc-server` traffic across the LAN inside an authenticated, encrypted tunnel, so an
+// untrusted or merely unauthenticated machine on the network can never reach the loopback-only RPC
+// backend. The handshake proves both sides hold the same pairing secret before a single byte is
+// forwarded; everything afterward is ChaCha20-Poly1305 sealed, framed as 4-byte length + sealed box.
+
+// MARK: - Guest RPC process (loopback only)
+
+/// Launches `llama-rpc-server` bound strictly to 127.0.0.1, with no cache flag, so no model bytes
+/// are ever written to the guest's disk or exposed off-loopback.
+public actor GuestRPCProcess {
+    private let executable: String
+    private let port: Int
+    private let spawn: ProcessSpawner
+    private var process: ModelProcess?
+    private var exited = false
+
+    public init(executable: String, port: Int, spawn: @escaping ProcessSpawner = systemSpawn) {
+        self.executable = executable; self.port = port; self.spawn = spawn
+    }
+
+    /// Pure for tests: the exact argument list used to start the backend. Never `0.0.0.0`, never a cache flag.
+    public static func arguments(port: Int) -> [String] { ["-H", "127.0.0.1", "-p", String(port)] }
+
+    public func start() async throws {
+        guard process == nil else { return }
+        exited = false
+        let launch = ProcessLaunch(executable: executable, arguments: Self.arguments(port: port),
+                                    environment: runtimeEnvironment(enableClusterRPC: true))
+        process = try spawn(launch) { [weak self] _ in Task { await self?.markExited() } }
+    }
+
+    private func markExited() { exited = true; process = nil }
+
+    public func stop() {
+        guard let running = process, !exited else { process = nil; return }
+        running.send(signal: SIGTERM)
+        process = nil
+    }
+}
+
+#if canImport(Network)
+import Network
+
+// MARK: - Shared handshake / framing
+
+enum ClusterTunnelError: Error { case rejected, malformed, mismatch, closed }
+
+/// What the responder learns once the initiator has proven it holds the pairing secret.
+struct ClusterTunnelHandshake { let sessionKey: SymmetricKey; let nodeId: String }
+
+private func clusterRandomBytes(_ count: Int) -> Data { Data((0..<count).map { _ in UInt8.random(in: 0...255) }) }
+
+private func clusterHMAC(secret: Data, _ parts: [Data]) -> Data {
+    var mac = HMAC<SHA256>(key: SymmetricKey(data: secret))
+    parts.forEach { mac.update(data: $0) }
+    return Data(mac.finalize())
+}
+
+private func clusterSessionKey(secret: Data, nonceA: Data, nonceB: Data) -> SymmetricKey {
+    HKDF<SHA256>.deriveKey(inputKeyMaterial: SymmetricKey(data: secret), salt: nonceA + nonceB,
+                           info: Data("black-team.cluster-tunnel".utf8), outputByteCount: 32)
+}
+
+private func clusterSendRaw(_ connection: NWConnection, _ data: Data) async throws {
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+        connection.send(content: data, completion: .contentProcessed { error in
+            if let error { continuation.resume(throwing: error) } else { continuation.resume() }
+        })
+    }
+}
+
+private func clusterReceiveExact(_ connection: NWConnection, count: Int) async throws -> Data {
+    guard count > 0 else { return Data() }
+    var buffer = Data()
+    while buffer.count < count {
+        let chunk: Data? = try await withCheckedThrowingContinuation { continuation in
+            connection.receive(minimumIncompleteLength: 1, maximumLength: count - buffer.count) { data, _, complete, error in
+                if let error { continuation.resume(throwing: error) }
+                else if let data, !data.isEmpty { continuation.resume(returning: data) }
+                else { continuation.resume(returning: complete ? nil : Data()) }
+            }
+        }
+        guard let chunk else { throw ClusterTunnelError.closed }
+        buffer.append(chunk)
+    }
+    return buffer
+}
+
+/// One raw chunk of an ordinary (unencrypted, local) byte stream, up to 64 KiB. nil means the peer closed cleanly.
+private func clusterReceiveChunk(_ connection: NWConnection) async throws -> Data? {
+    try await withCheckedThrowingContinuation { continuation in
+        func attempt() {
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { data, _, complete, error in
+                if let error { continuation.resume(throwing: error) }
+                else if let data, !data.isEmpty { continuation.resume(returning: data) }
+                else if complete { continuation.resume(returning: nil) }
+                else { attempt() }
+            }
+        }
+        attempt()
+    }
+}
+
+/// Proves `nodeId` holds `secret` to whoever is listening, then derives the session key from both nonces.
+private func clusterInitiatorHandshake(_ connection: NWConnection, nodeId: String, secret: Data) async throws -> SymmetricKey {
+    let nonceA = clusterRandomBytes(16)
+    let idBytes = Array(nodeId.utf8)
+    guard idBytes.count <= 255 else { throw ClusterTunnelError.malformed }
+    var hello = Data([0xC1, 1, UInt8(idBytes.count)])
+    hello.append(contentsOf: idBytes); hello.append(nonceA)
+    try await clusterSendRaw(connection, hello)
+    let accept = try await clusterReceiveExact(connection, count: 1)
+    guard accept[0] == 0x01 else { throw ClusterTunnelError.rejected }
+    let nonceB = try await clusterReceiveExact(connection, count: 16)
+    let responderTag = try await clusterReceiveExact(connection, count: 32)
+    guard responderTag == clusterHMAC(secret: secret, [nonceA, nonceB, Data("R".utf8)]) else { throw ClusterTunnelError.mismatch }
+    try await clusterSendRaw(connection, clusterHMAC(secret: secret, [nonceB, nonceA, Data("I".utf8)]))
+    return clusterSessionKey(secret: secret, nonceA: nonceA, nonceB: nonceB)
+}
+
+/// Looks up the claimed node's pinned secret and, only if it is known, answers the challenge. An unknown
+/// node, or a wrong proof, closes without sending the `0x01` accept byte and without touching anything else.
+private func clusterResponderHandshake(_ connection: NWConnection, secretLookup: (String) async -> Data?) async throws -> ClusterTunnelHandshake {
+    let header = try await clusterReceiveExact(connection, count: 3)
+    guard header[0] == 0xC1, header[1] == 1 else { throw ClusterTunnelError.malformed }
+    let idLength = Int(header[2])
+    let idBytes = try await clusterReceiveExact(connection, count: idLength)
+    let nonceA = try await clusterReceiveExact(connection, count: 16)
+    guard let nodeId = String(bytes: idBytes, encoding: .utf8), !nodeId.isEmpty, let secret = await secretLookup(nodeId) else {
+        throw ClusterTunnelError.rejected
+    }
+    let nonceB = clusterRandomBytes(16)
+    var response = Data([0x01])
+    response.append(nonceB); response.append(clusterHMAC(secret: secret, [nonceA, nonceB, Data("R".utf8)]))
+    try await clusterSendRaw(connection, response)
+    let initiatorTag = try await clusterReceiveExact(connection, count: 32)
+    guard initiatorTag == clusterHMAC(secret: secret, [nonceB, nonceA, Data("I".utf8)]) else { throw ClusterTunnelError.mismatch }
+    return ClusterTunnelHandshake(sessionKey: clusterSessionKey(secret: secret, nonceA: nonceA, nonceB: nonceB), nodeId: nodeId)
+}
+
+/// A sealed, length-framed message over the tunnel. An empty plaintext is a heartbeat ping.
+private func clusterSendFrame(_ connection: NWConnection, plaintext: Data, key: SymmetricKey) async throws {
+    let combined = try ChaChaPoly.seal(plaintext, using: key).combined
+    var framed = Data(); var length = UInt32(combined.count).bigEndian
+    withUnsafeBytes(of: &length) { framed.append(contentsOf: $0) }
+    framed.append(combined)
+    try await clusterSendRaw(connection, framed)
+}
+
+private func clusterReceiveFrame(_ connection: NWConnection, key: SymmetricKey) async throws -> Data {
+    let header = try await clusterReceiveExact(connection, count: 4)
+    let length = header.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self) }.bigEndian
+    guard length <= 4 * 1024 * 1024 else { throw ClusterTunnelError.malformed }
+    let combined = try await clusterReceiveExact(connection, count: Int(length))
+    return try ChaChaPoly.open(ChaChaPoly.SealedBox(combined: combined), using: key)
+}
+
+/// A flag that can only be taken once, so a closing handler never double-fires.
+private final class ClusterOnce: @unchecked Sendable {
+    private let lock = NSLock()
+    private var taken = false
+    func first() -> Bool { lock.lock(); defer { lock.unlock() }; if taken { return false }; taken = true; return true }
+}
+
+/// Starts `connection`, waits for it to become ready, then keeps `onClose` wired to report a failure or
+/// cancellation exactly once — whether that happens before or after the wait.
+private func clusterTrackAndWaitReady(_ connection: NWConnection, queue: DispatchQueue, onClose: @escaping @Sendable (String) -> Void) async throws {
+    let readyOnce = ClusterOnce(), closeOnce = ClusterOnce()
+    try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+        connection.stateUpdateHandler = { state in
+            switch state {
+            case .ready: if readyOnce.first() { continuation.resume() }
+            case .failed(let error):
+                if readyOnce.first() { continuation.resume(throwing: error) } else if closeOnce.first() { onClose("connection failed") }
+            case .cancelled:
+                if readyOnce.first() { continuation.resume(throwing: ClusterTunnelError.closed) } else if closeOnce.first() { onClose("connection closed") }
+            default: break
+            }
+        }
+        connection.start(queue: queue)
+    }
+    connection.stateUpdateHandler = { state in
+        if case .failed = state, closeOnce.first() { onClose("connection failed") }
+        if case .cancelled = state, closeOnce.first() { onClose("connection closed") }
+    }
+}
+
+// MARK: - GuestRPCTunnel
+
+/// Runs on the lending Mac. Accepts one authenticated peer link from the LAN, and forwards its bytes to
+/// the loopback-only `llama-rpc-server`. Anything that fails the handshake is closed before the backend
+/// is ever dialed.
+public actor GuestRPCTunnel {
+    private let trustStore: ClusterTrustStore
+    private let backendHost: String
+    private let backendPort: Int
+    private let heartbeatInterval: TimeInterval
+    private let disconnectTimeout: TimeInterval
+    private let onPeerDisconnected: @Sendable (String, String) -> Void
+    private let queue = DispatchQueue(label: "black-team.cluster.guest-tunnel")
+    private var listener: NWListener?
+    private var activeConnection: NWConnection?
+    private var backendConnection: NWConnection?
+    private var peerNodeId = ""
+    private var lastActivity = Date()
+    private var disconnectFired = false
+    private var tasks: [Task<Void, Never>] = []
+    private var boundPort = 0
+
+    public init(port: Int, trustStore: ClusterTrustStore, backendHost: String = "127.0.0.1", backendPort: Int,
+                heartbeatInterval: TimeInterval = 1, disconnectTimeout: TimeInterval = 3,
+                onPeerDisconnected: @escaping @Sendable (String, String) -> Void = { _, _ in }) {
+        self.trustStore = trustStore; self.backendHost = backendHost; self.backendPort = backendPort
+        self.heartbeatInterval = heartbeatInterval; self.disconnectTimeout = disconnectTimeout; self.onPeerDisconnected = onPeerDisconnected
+        self.boundPort = port
+    }
+
+    public var listeningPort: Int { boundPort }
+
+    public func start() async throws {
+        guard let wanted = NWEndpoint.Port(rawValue: UInt16(clamping: boundPort)) else { throw BlackTeamError("Invalid cluster tunnel port.") }
+        let parameters = NWParameters.tcp
+        parameters.allowLocalEndpointReuse = true
+        let made = try NWListener(using: parameters, on: wanted)
+        made.newConnectionHandler = { [weak self] connection in Task { await self?.accept(connection) } }
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            let once = ClusterOnce()
+            made.stateUpdateHandler = { state in
+                switch state {
+                case .ready: if once.first() { continuation.resume() }
+                case .failed(let error): if once.first() { made.cancel(); continuation.resume(throwing: error) }
+                default: break
+                }
+            }
+            made.start(queue: queue)
+        }
+        listener = made
+        boundPort = Int(made.port?.rawValue ?? UInt16(boundPort))
+        tasks.append(Task { [weak self] in await self?.watchdog() })
+    }
+
+    private func accept(_ connection: NWConnection) {
+        // One peer link at a time: an extra connection while one is active is refused outright.
+        guard activeConnection == nil else { connection.cancel(); return }
+        activeConnection = connection
+        Task { await self.authenticate(connection) }
+    }
+
+    private func authenticate(_ connection: NWConnection) async {
+        do {
+            try await clusterTrackAndWaitReady(connection, queue: queue) { [weak self] reason in
+                Task { await self?.handleClosed(connection, reason: reason) }
+            }
+            let handshake = try await clusterResponderHandshake(connection) { [trustStore] nodeId in await trustStore.sharedSecret(nodeId: nodeId) }
+            try await connectBackend(connection: connection, key: handshake.sessionKey, nodeId: handshake.nodeId)
+        } catch {
+            if activeConnection === connection { activeConnection = nil }
+            connection.cancel()
+        }
+    }
+
+    private func connectBackend(connection: NWConnection, key: SymmetricKey, nodeId: String) async throws {
+        guard let backendPortNumber = NWEndpoint.Port(rawValue: UInt16(clamping: backendPort)) else { throw BlackTeamError("Invalid RPC backend port.") }
+        let backend = NWConnection(host: NWEndpoint.Host(backendHost), port: backendPortNumber, using: .tcp)
+        try await clusterTrackAndWaitReady(backend, queue: queue) { _ in }
+        backendConnection = backend
+        peerNodeId = nodeId
+        lastActivity = Date()
+        disconnectFired = false
+        tasks.append(Task { [weak self] in await self?.pumpTunnelToBackend(tunnel: connection, backend: backend, key: key) })
+        tasks.append(Task { [weak self] in await self?.pumpBackendToTunnel(tunnel: connection, backend: backend, key: key) })
+        tasks.append(Task { [weak self] in await self?.heartbeat(tunnel: connection, key: key) })
+    }
+
+    private func pumpTunnelToBackend(tunnel: NWConnection, backend: NWConnection, key: SymmetricKey) async {
+        while true {
+            guard let frame = try? await clusterReceiveFrame(tunnel, key: key) else { break }
+            lastActivity = Date()
+            if frame.isEmpty { continue }
+            guard (try? await clusterSendRaw(backend, frame)) != nil else { break }
+        }
+        await handleClosed(tunnel, reason: "peer stream ended")
+    }
+
+    private func pumpBackendToTunnel(tunnel: NWConnection, backend: NWConnection, key: SymmetricKey) async {
+        while true {
+            guard let chunk = try? await clusterReceiveChunk(backend), !chunk.isEmpty else { break }
+            guard (try? await clusterSendFrame(tunnel, plaintext: chunk, key: key)) != nil else { break }
+        }
+    }
+
+    private func heartbeat(tunnel: NWConnection, key: SymmetricKey) async {
+        while activeConnection === tunnel {
+            try? await Task.sleep(nanoseconds: UInt64(max(0.05, heartbeatInterval) * 1_000_000_000))
+            guard activeConnection === tunnel, (try? await clusterSendFrame(tunnel, plaintext: Data(), key: key)) != nil else { break }
+        }
+    }
+
+    private func watchdog() async {
+        while listener != nil {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard let connection = activeConnection, !disconnectFired, Date().timeIntervalSince(lastActivity) > disconnectTimeout else { continue }
+            await handleClosed(connection, reason: "heartbeat timed out")
+        }
+    }
+
+    private func handleClosed(_ connection: NWConnection, reason: String) async {
+        guard activeConnection === connection, !disconnectFired else { return }
+        disconnectFired = true
+        let nodeId = peerNodeId
+        activeConnection = nil
+        backendConnection?.cancel(); backendConnection = nil
+        connection.cancel()
+        onPeerDisconnected(nodeId, reason)
+    }
+
+    public func stop() async {
+        listener?.cancel(); listener = nil
+        activeConnection?.cancel(); activeConnection = nil
+        backendConnection?.cancel(); backendConnection = nil
+        tasks.forEach { $0.cancel() }; tasks = []
+    }
+}
+
+// MARK: - HostRPCTunnel
+
+/// Runs on the Mac borrowing memory. Keeps one authenticated link open to a guest, and proxies it at
+/// `127.0.0.1:<localProxyPort>`, which is what `llama-server --rpc` connects to.
+public actor HostRPCTunnel {
+    private let guestHost: String
+    private let guestPort: Int
+    private let nodeId: String
+    private let peerNodeId: String
+    private let sharedSecret: Data
+    private let heartbeatInterval: TimeInterval
+    private let disconnectTimeout: TimeInterval
+    private let onPeerDisconnected: @Sendable (String, String) -> Void
+    private let queue = DispatchQueue(label: "black-team.cluster.host-tunnel")
+    private var listener: NWListener?
+    private var tunnel: NWConnection?
+    private var sessionKey: SymmetricKey?
+    private var localConnection: NWConnection?
+    private var lastActivity = Date()
+    private var disconnectFired = false
+    private var tasks: [Task<Void, Never>] = []
+    private var boundPort: Int
+
+    public init(localProxyPort: Int, guestHost: String, guestPort: Int, nodeId: String, peerNodeId: String, sharedSecret: Data,
+                heartbeatInterval: TimeInterval = 1, disconnectTimeout: TimeInterval = 3,
+                onPeerDisconnected: @escaping @Sendable (String, String) -> Void = { _, _ in }) {
+        self.guestHost = guestHost; self.guestPort = guestPort; self.nodeId = nodeId; self.peerNodeId = peerNodeId
+        self.sharedSecret = sharedSecret; self.heartbeatInterval = heartbeatInterval; self.disconnectTimeout = disconnectTimeout
+        self.onPeerDisconnected = onPeerDisconnected; self.boundPort = localProxyPort
+    }
+
+    public var listeningPort: Int { boundPort }
+
+    public func start() async throws {
+        try await connectTunnel()
+        try await startLocalListener()
+        tasks.append(Task { [weak self] in await self?.watchdog() })
+    }
+
+    private func connectTunnel() async throws {
+        guard let guestPortNumber = NWEndpoint.Port(rawValue: UInt16(clamping: guestPort)) else { throw BlackTeamError("Invalid cluster tunnel port.") }
+        let connection = NWConnection(host: NWEndpoint.Host(guestHost), port: guestPortNumber, using: .tcp)
+        try await clusterTrackAndWaitReady(connection, queue: queue) { [weak self] reason in
+            Task { await self?.handleClosed(reason: reason) }
+        }
+        let key = try await clusterInitiatorHandshake(connection, nodeId: nodeId, secret: sharedSecret)
+        tunnel = connection; sessionKey = key; lastActivity = Date(); disconnectFired = false
+        tasks.append(Task { [weak self] in await self?.heartbeat(tunnel: connection, key: key) })
+    }
+
+    private func startLocalListener() async throws {
+        let parameters = NWParameters.tcp
+        parameters.requiredInterfaceType = .loopback
+        parameters.allowLocalEndpointReuse = true
+        guard let wanted = NWEndpoint.Port(rawValue: UInt16(clamping: boundPort)) else { throw BlackTeamError("Invalid local proxy port.") }
+        parameters.requiredLocalEndpoint = NWEndpoint.hostPort(host: .ipv4(.loopback), port: wanted)
+        let made = try NWListener(using: parameters)
+        made.newConnectionHandler = { [weak self] connection in Task { await self?.acceptLocal(connection) } }
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            let once = ClusterOnce()
+            made.stateUpdateHandler = { state in
+                switch state {
+                case .ready: if once.first() { continuation.resume() }
+                case .failed(let error): if once.first() { made.cancel(); continuation.resume(throwing: error) }
+                default: break
+                }
+            }
+            made.start(queue: queue)
+        }
+        listener = made
+        boundPort = Int(made.port?.rawValue ?? UInt16(boundPort))
+    }
+
+    private func acceptLocal(_ connection: NWConnection) {
+        guard localConnection == nil, let tunnel, let sessionKey else { connection.cancel(); return }
+        localConnection = connection
+        connection.stateUpdateHandler = { state in if case .failed = state { connection.cancel() } }
+        connection.start(queue: queue)
+        tasks.append(Task { [weak self] in await self?.pumpLocalToTunnel(local: connection, tunnel: tunnel, key: sessionKey) })
+        tasks.append(Task { [weak self] in await self?.pumpTunnelToLocal(local: connection, tunnel: tunnel, key: sessionKey) })
+    }
+
+    private func pumpLocalToTunnel(local: NWConnection, tunnel: NWConnection, key: SymmetricKey) async {
+        while true {
+            guard let chunk = try? await clusterReceiveChunk(local), !chunk.isEmpty else { break }
+            guard (try? await clusterSendFrame(tunnel, plaintext: chunk, key: key)) != nil else { break }
+        }
+        if localConnection === local { localConnection = nil }
+        local.cancel()
+    }
+
+    private func pumpTunnelToLocal(local: NWConnection, tunnel: NWConnection, key: SymmetricKey) async {
+        while true {
+            guard let frame = try? await clusterReceiveFrame(tunnel, key: key) else { break }
+            lastActivity = Date()
+            if frame.isEmpty { continue }
+            guard (try? await clusterSendRaw(local, frame)) != nil else { break }
+        }
+        await handleClosed(reason: "peer stream ended")
+    }
+
+    private func heartbeat(tunnel: NWConnection, key: SymmetricKey) async {
+        while self.tunnel === tunnel {
+            try? await Task.sleep(nanoseconds: UInt64(max(0.05, heartbeatInterval) * 1_000_000_000))
+            guard self.tunnel === tunnel, (try? await clusterSendFrame(tunnel, plaintext: Data(), key: key)) != nil else { break }
+        }
+    }
+
+    private func watchdog() async {
+        while listener != nil {
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard tunnel != nil, !disconnectFired, Date().timeIntervalSince(lastActivity) > disconnectTimeout else { continue }
+            await handleClosed(reason: "heartbeat timed out")
+        }
+    }
+
+    private func handleClosed(reason: String) async {
+        guard !disconnectFired else { return }
+        disconnectFired = true
+        tunnel?.cancel(); tunnel = nil; sessionKey = nil
+        localConnection?.cancel(); localConnection = nil
+        onPeerDisconnected(peerNodeId, reason)
+    }
+
+    public func stop() async {
+        listener?.cancel(); listener = nil
+        tunnel?.cancel(); tunnel = nil
+        localConnection?.cancel(); localConnection = nil
+        tasks.forEach { $0.cancel() }; tasks = []
+    }
+}
+
+#else
+
+// Linux has no Network.framework. Instant Cluster's tunnel is a macOS-only feature (the Mac mini / Studio
+// lending scenario this targets); these stand-ins keep the public API, and anything else in the kit,
+// buildable there.
+
+public actor GuestRPCTunnel {
+    public init(port: Int, trustStore: ClusterTrustStore, backendHost: String = "127.0.0.1", backendPort: Int,
+                heartbeatInterval: TimeInterval = 1, disconnectTimeout: TimeInterval = 3,
+                onPeerDisconnected: @escaping @Sendable (String, String) -> Void = { _, _ in }) {}
+    public func start() async throws { throw BlackTeamError("Instant Cluster's tunnel needs Network.framework, which this platform does not have.") }
+    public func stop() async {}
+}
+
+public actor HostRPCTunnel {
+    public init(localProxyPort: Int, guestHost: String, guestPort: Int, nodeId: String, peerNodeId: String, sharedSecret: Data,
+                heartbeatInterval: TimeInterval = 1, disconnectTimeout: TimeInterval = 3,
+                onPeerDisconnected: @escaping @Sendable (String, String) -> Void = { _, _ in }) {}
+    public func start() async throws { throw BlackTeamError("Instant Cluster's tunnel needs Network.framework, which this platform does not have.") }
+    public func stop() async {}
+}
+
+#endif

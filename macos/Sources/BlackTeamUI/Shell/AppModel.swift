@@ -90,6 +90,7 @@ public final class AppModel: ObservableObject {
     let memory = MemoryModel()
     let room = RoomModel()
     let phone = PhoneModel()
+    let cluster = ClusterViewModel()
     /// Set by the windows so the model can bring the other one forward.
     public var openCamp: () -> Void = {}
     public var openCommand: () -> Void = {}
@@ -150,7 +151,21 @@ public final class AppModel: ObservableObject {
         self.backend = backend
         self.version = backend.version
         phone.autoRefresh = live
-        if live { start() }
+        if live {
+            start()
+            startCluster(backend)
+        }
+    }
+
+    /// Wires Instant Cluster's live orchestrator in, once there is a real runtime to control.
+    private func startCluster(_ backend: Backend) {
+        guard let runtime = backend.clusterRuntimeControl else { return }
+        let folder = URL(fileURLWithPath: (try? backend.dataFolderPath()) ?? AppPaths.dataFolder())
+        guard let trustStore = try? ClusterTrustStore(dataDirectory: folder) else { return }
+        let discovery = ClusterDiscovery()
+        let coordinator = ClusterCoordinator(trustStore: trustStore, discovery: discovery, runtime: runtime)
+        cluster.attach(coordinator, discovery: discovery)
+        loops.append(Task { [weak self] in await self?.cluster.startBrowsing() })
     }
 
     private static func openBackend() -> (Backend, String?) {

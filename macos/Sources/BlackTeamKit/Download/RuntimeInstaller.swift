@@ -199,6 +199,10 @@ public final class RuntimeInstaller: @unchecked Sendable {
         do {
             RuntimeInstaller.clearQuarantine(at: final)
             try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+            if let rpc = RuntimeInstaller.rpcServerExecutable(beside: executable.path, includeLocalFallback: false) {
+                try RuntimeInstaller.verifyProgram(URL(fileURLWithPath: rpc), architecture: architecture, platform: platform)
+                try fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: rpc)
+            }
             try RuntimeInstaller.verifyProgram(executable, architecture: architecture, platform: platform)
             let output = try await RuntimeInstaller.runVersion(executable: executable, timeout: versionTimeout)
             let installed = InstalledRuntime(tag: release.tag, executable: executable.path, architecture: architecture,
@@ -285,6 +289,17 @@ public final class RuntimeInstaller: @unchecked Sendable {
         #endif
         let (status, output) = try await Task.detached { try RuntimeInstaller.run(command.0, command.1, timeout: 300) }.value
         if status != 0 { throw BlackTeamError("Could not unpack the llama.cpp download. \(output.trimmingCharacters(in: .whitespacesAndNewlines))") }
+    }
+
+    /// Finds the bundled RPC program, or the user's locally installed copy.
+    public static func rpcServerExecutable(beside llamaServerPath: String, includeLocalFallback: Bool = true) -> String? {
+        let directory = URL(fileURLWithPath: llamaServerPath).deletingLastPathComponent()
+        var candidates = [directory.appendingPathComponent("llama-rpc-server").path, directory.appendingPathComponent("rpc-server").path]
+        if includeLocalFallback { candidates.append(FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/bin/llama-rpc-server").path) }
+        return candidates.first { path in
+            var directory: ObjCBool = false
+            return FileManager.default.fileExists(atPath: path, isDirectory: &directory) && !directory.boolValue && (includeLocalFallback ? FileManager.default.isExecutableFile(atPath: path) : true)
+        }
     }
 
     /// Path, relative to `folder`, of the first regular `llama-server` file (links followed), shallowest first.

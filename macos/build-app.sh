@@ -42,6 +42,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSHumanReadableCopyright</key><string>AGPL-3.0-only</string>
+  <key>NSLocalNetworkUsageDescription</key><string>Black Team uses your local network to find other Black Team Macs for Instant Cluster, so they can lend each other memory.</string>
+  <key>NSBonjourServices</key><array><string>_blackteam-rpc._tcp</string></array>
 </dict></plist>
 PLIST
 ICONSET="$(mktemp -d)/AppIcon.iconset"

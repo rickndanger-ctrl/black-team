@@ -291,6 +291,10 @@ extension Backend {
         return dataFolder
     }
 
+    /// The runtime, as the slice Instant Cluster needs to set its plan and force a stop on disconnect. Nil only
+    /// for a test double that is not a `ModelRuntime`.
+    public var clusterRuntimeControl: ClusterRuntimeControl? { runtime as? ClusterRuntimeControl }
+
     /// What a file or folder chooser should offer for a kind of choice.
     public func pickerRequest(_ kind: String) throws -> PickerRequest {
         switch kind {

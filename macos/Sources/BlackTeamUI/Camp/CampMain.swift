@@ -21,6 +21,7 @@ struct CampMain: View {
                 VStack(alignment: .leading, spacing: 0) {
                     header
                     DailyPill(text: "Local Only · Private", live: true, ink: theme.ok).padding(.bottom, 14)
+                    ClusterLockBanner(model: model)
                     Banners(model: model, camp: true)
                     JobNotice(model: model)
                     if let approval = model.status?.job?.approval { DecisionCard(model: model, approval: approval) }
@@ -54,6 +55,7 @@ struct CampMain: View {
         case .chat: ChatPage(model: model)
         case .models:
             ModelSection(model: model)
+            InstantClusterPanel(model: model)
             ModelListPanel(model: model)
             FoundModelsPanel(model: model, finder: model.finder)
             StarterPanel(model: model, starter: model.starter).onAppear { model.starter.load(model.backend) }
