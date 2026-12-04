@@ -136,6 +136,23 @@ struct PluginsPage: View {
     private func connectAutomation(appName: String, probe: String) {
         connectingApp = appName
         connectionNote = "Triggering macOS permission prompt for \(appName)\u{2026}"
+        if appName == "Messages" {
+            NSApp.activate(ignoringOtherApps: true)
+            Task {
+                let result = await PersonalTools.connectMessages()
+                connectingApp = nil
+                messagesConnected = result.exitCode == 0
+                if messagesConnected {
+                    connectionNote = "Messages connected and ready."
+                } else if result.stderr.contains("MESSAGES_SIGN_IN_REQUIRED") {
+                    connectionNote = "Sign in to iMessage in Messages, then check the connection again."
+                } else {
+                    connectionNote = "Allow Messages under Black Team in System Settings → Privacy & Security → Automation. Then check the connection again."
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation") { NSWorkspace.shared.open(url) }
+                }
+            }
+            return
+        }
         Task.detached {
             let process = Process()
             process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")

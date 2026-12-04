@@ -1,4 +1,8 @@
 import Foundation
+#if os(macOS)
+import AppKit
+import CoreServices
+#endif
 
 extension PersonalTools {
     private enum MessagesService: String {
@@ -25,6 +29,34 @@ extension PersonalTools {
         end timeout
         """
     }
+
+    #if os(macOS)
+    @MainActor public static func connectMessages() async -> (exitCode: Int32, stdout: String, stderr: String) {
+        if NSRunningApplication.runningApplications(withBundleIdentifier: messagesBundleID).isEmpty {
+            let config = NSWorkspace.OpenConfiguration()
+            config.activates = false
+            let url = URL(fileURLWithPath: "/System/Applications/Messages.app")
+            do { _ = try await NSWorkspace.shared.openApplication(at: url, configuration: config) }
+            catch { return (1, "", "Could not open Messages.") }
+        }
+
+        let permission: OSStatus = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                var target = AEDesc()
+                let status = Data(messagesBundleID.utf8).withUnsafeBytes { bytes in
+                    AECreateDesc(DescType(typeApplicationBundleID), bytes.baseAddress, bytes.count, &target)
+                }
+                guard status == noErr else { continuation.resume(returning: OSStatus(status)); return }
+                defer { AEDisposeDesc(&target) }
+                continuation.resume(returning: AEDeterminePermissionToAutomateTarget(
+                    &target, AEEventClass(typeWildCard), AEEventID(typeWildCard), true
+                ))
+            }
+        }
+        guard permission == noErr else { return (1, "", "Messages Automation permission check returned \(permission).") }
+        return await runScript(messagesConnectionProbe)
+    }
+    #endif
 
     private static func messagesRecipient(_ value: String, service: MessagesService) -> String? {
         let handle = value.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -74,11 +106,11 @@ extension PersonalTools {
             return ToolResult(output: "Submitted to Messages. Delivery is tracked in the Messages app.", log: "messages_send", error: false)
         }
         if result.stderr.contains("-1743") {
-            return fail("Black Team needs macOS Automation permission. Press Connect for Messages in Tools & workspace and allow access. Then start a new send request.")
+            return fail("Black Team needs macOS Automation permission. Press Connect for Messages in Settings and allow access. Then start a new send request.")
         }
         if result.stderr.contains("MESSAGES_NO_ACCOUNT") {
             return fail(service == .imessage
-                        ? "No enabled iMessage account on this Mac. Sign in to iMessage in Messages, then press Connect for Messages in Tools & workspace."
+                        ? "No enabled iMessage account on this Mac. Sign in to iMessage in Messages, then press Connect for Messages in Settings."
                         : "Messages has no enabled \(service.title) account on this Mac. Check iPhone Text Message Forwarding for this Mac.")
         }
         return fail("Messages could not confirm submission. Check the conversation in Messages before trying again.")
