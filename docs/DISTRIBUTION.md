@@ -164,3 +164,11 @@ It does not include Hermes itself, Python, model weights, llama.cpp, browser/des
 drivers, or other harnesses. Configure your installed dependencies in Settings.
 Existing local server connections do not require a GGUF/runtime selection.
 See [MODELS.md](MODELS.md) and [HARNESSES.md](HARNESSES.md).
+
+## Instant Cluster on Linux
+
+In the installed Linux desktop, open **Models → Instant Cluster**. On the Mac that hosts the model, open **Models → Instant Cluster → Pool Devices (Host) → Introduce Device**. Select that Mac on Linux and enter its six-digit code. If the Dell already has a saved SSH alias for the Mac, use it to protect enrollment end to end. Direct enrollment uses the same trusted-LAN pairing as the Mac guest. Both machines must be on the same private LAN for discovery.
+
+Start lending on Linux, then select the Dell in the Mac host’s device list. Review the host’s model and memory plan before locking in. Black Team supervises the Linux worker with a per-user systemd service. The worker uses four CPU threads and offers 4 GiB of system RAM. The service has a 4.5 GiB hard limit, including overhead. The guest stops under sustained memory pressure and retries through systemd. Start lending also enables the guest at login. Stop lending releases the worker and disables startup.
+
+The Dell build bundles the verified llama.cpp b12977 CPU RPC binary and the matching Linux x86-64 Haswell libraries. A build without the bundled worker also looks under the user data directory in `black-team-cluster/runtimes/b12977/`. Avahi provides LAN discovery. Raw RPC listens on loopback. Only the paired host can use the encrypted LAN transport. The Dell’s dedicated GPU memory is separate. A guest listed as ready has advertised its budget. The host must select it and load a model before it does inference.

@@ -1,0 +1,218 @@
+#!/usr/bin/env node
+'use strict';
+
+const fs = require('node:fs');
+const os = require('node:os');
+const net = require('node:net');
+const path = require('node:path');
+const {spawn, execFile} = require('node:child_process');
+const {promisify} = require('node:util');
+const {setTimeout: delay} = require('node:timers/promises');
+const {randomUUID} = require('node:crypto');
+const {privateIPv4, guestName, readTrust, serviceType, discoverHosts, pairGuest} = require('./cluster-guest-pair.cjs');
+const {createGuestTransport} = require('./cluster-guest-transport.cjs');
+const exec = promisify(execFile);
+const unit = 'black-team-cluster-guest.service';
+const budgetMiB = 4096;
+const bundledWorker = path.resolve(__dirname,'../bin/cluster-b12977/ggml-rpc-server');
+const worker = fs.existsSync(bundledWorker) ? bundledWorker : path.join(process.env.XDG_DATA_HOME || path.join(os.homedir(), '.local/share'),
+  'black-team-cluster/runtimes/b12977/ggml-rpc-server');
+const unitDir = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'systemd/user');
+const unitFile = path.join(unitDir, unit);
+const marker = '# black-team-linux-cluster-v1\n';
+
+function canRunWorker() {
+  try { fs.accessSync(worker, fs.constants.X_OK); return fs.statSync(worker).isFile(); }
+  catch { return false; }
+}
+
+async function guestStatus() {
+  const trust = readTrust();
+  const {stdout} = await exec('systemctl', ['--user','show',unit,'-p','ActiveState','-p','StatusText'], {timeout:4000});
+  const properties = Object.fromEntries(stdout.trim().split('\n').map(line => {
+    const equal = line.indexOf('='); return [line.slice(0,equal),line.slice(equal+1)];
+  }));
+  return {paired:!!trust, hostName:trust?.hostName || '', guestName:guestName(), active:properties.ActiveState === 'active' ||
+    properties.ActiveState === 'activating', ready:properties.ActiveState === 'active', detail:properties.StatusText || '',
+    budgetMiB,runtimeInstalled:canRunWorker()};
+}
+
+function unitQuote(value) {
+  if (/[\r\n\x00]/.test(value)) throw new Error('Unsupported installation path.');
+  return '"' + value.replaceAll('\\','\\\\').replaceAll('"','\\"').replaceAll('%','%%') + '"';
+}
+
+function installUnit() {
+  // The installer's current link follows both normal upgrades and rollbacks.
+  const root = path.resolve(__dirname, '../../../../..');
+  const current = path.join(root, 'current');
+  const guest = path.join(current, 'resources/app/scripts/cluster-guest.cjs');
+  if (!fs.existsSync(guest) || fs.realpathSync(guest) !== fs.realpathSync(__filename)) {
+    throw new Error('Open the installed version of Black Team to start lending.');
+  }
+  fs.mkdirSync(unitDir, {recursive:true, mode:0o700});
+  const template = fs.readFileSync(path.join(__dirname, 'cluster-guest-unit.service'),'utf8');
+  const body = template.replace('@RUNTIME@', () => unitQuote(path.join(current,'electron')))
+                       .replace('@GUEST@', () => unitQuote(guest));
+  if (fs.existsSync(unitFile)) {
+    if (!fs.lstatSync(unitFile).isFile() || !fs.readFileSync(unitFile,'utf8').startsWith(marker)) {
+      throw new Error('A different service already uses the Black Team guest unit name.');
+    }
+    if (fs.readFileSync(unitFile,'utf8') === body) return;
+  }
+  const temp = unitFile + '.' + randomUUID();
+  try {
+    fs.writeFileSync(temp,body,{mode:0o600,flag:'wx'});
+    fs.renameSync(temp,unitFile);
+  } finally { fs.rmSync(temp,{force:true}); }
+}
+
+async function setLending(on) {
+  if (on) {
+    if (!readTrust()) throw new Error('Pair with your Black Team host first.');
+    if (!canRunWorker()) throw new Error('Install the matching Linux RPC runtime first.');
+    installUnit();
+    await exec('systemctl',['--user','daemon-reload'],{timeout:8000});
+    await exec('systemctl',['--user','enable','--now',unit],{timeout:30000});
+  } else {
+    if (!fs.existsSync(unitFile)) return guestStatus();
+    if (!fs.lstatSync(unitFile).isFile() || !fs.readFileSync(unitFile,'utf8').startsWith(marker)) {
+      throw new Error('The existing guest service is not managed by Black Team.');
+    }
+    await exec('systemctl',['--user','disable','--now',unit],{timeout:25000});
+  }
+  return guestStatus();
+}
+
+function physicalLan() {
+  const candidates = [];
+  for (const [name, addresses] of Object.entries(os.networkInterfaces())) {
+    const device = path.join('/sys/class/net', name);
+    if (!fs.existsSync(path.join(device,'device'))) continue;
+    const addr = addresses.find(x => x.family === 'IPv4' && !x.internal && privateIPv4(x.address));
+    if (addr) candidates.push({name, address:addr.address, wifi:fs.existsSync(path.join(device,'wireless'))});
+  }
+  return candidates.sort((a,b) => Number(a.wifi) - Number(b.wifi))[0];
+}
+
+function readMem() {
+  const src = fs.readFileSync('/proc/meminfo','utf8');
+  const kib = key => Number(new RegExp('^'+key+':\\s+(\\d+) kB$', 'm').exec(src)?.[1] || 0);
+  return {totalMiB: Math.floor(kib('MemTotal') / 1024), availableMiB: Math.floor(kib('MemAvailable') / 1024)};
+}
+
+function verifyCapacity() {
+  const info = readMem();
+  if (info.availableMiB < budgetMiB + 2048 || info.totalMiB < budgetMiB + 2048) {
+    throw new Error('Lending requires 4 GiB available plus 2 GiB for the Dell.');
+  }
+  return info;
+}
+
+async function reservePort() {
+  const server = net.createServer();
+  await new Promise((resolve,reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+  const port = server.address().port;
+  await new Promise(resolve => server.close(resolve));
+  return port;
+}
+
+function probeWorker(port) {
+  return new Promise(resolve => {
+    const socket = net.createConnection({host:'127.0.0.1', port});
+    const finish = ok => { socket.destroy(); resolve(ok); };
+    socket.once('connect',() => finish(true)).once('error',() => finish(false)).setTimeout(350,() => finish(false));
+  });
+}
+
+async function runGuest() {
+  if (!process.env.INVOCATION_ID || !process.env.NOTIFY_SOCKET) throw new Error('Start the guest through the supervised lending service.');
+  const trust = readTrust();
+  if (!trust) throw new Error('Pair with the Mac before lending.');
+  const lan = physicalLan();
+  if (!lan) throw new Error('No private LAN address on a physical network interface.');
+  const info = verifyCapacity();
+  const port = await reservePort();
+  const children = [];
+  let finish, ended = false, problem, transport, watch;
+  const finished = new Promise(resolve => { finish = resolve; });
+  function stop(reason) {
+    if (!ended) { ended = true; problem = reason; finish(); }
+  }
+  function launch(command, args, opts={}) {
+    const child = spawn(command,args,{stdio:['ignore','ignore','inherit'],...opts});
+    children.push(child);
+    child.once('error', error => stop(error));
+    child.once('exit', code => stop(new Error(path.basename(command) + ' exited (' + code + ').')));
+    return child;
+  }
+  const onSignal = () => stop(null);
+  process.once('SIGTERM',onSignal); process.once('SIGINT',onSignal);
+  try {
+    launch(worker,['--host','127.0.0.1','--port',String(port),'--device','CPU','--threads','4'],
+      {env:{...process.env,GGML_RPC_NO_RDMA:'1'}});
+    let reachable = false;
+    for (let i=0; !ended && i<40; i++) {
+      if (await probeWorker(port)) {reachable = true; break;}
+      await delay(100);
+    }
+    if (!reachable || ended) throw problem || new Error('The loopback RPC worker did not start.');
+    transport = await createGuestTransport({bindHost:lan.address, workerPort:port, hostNodeId:trust.hostId,
+      secret:Buffer.from(trust.secret,'base64')});
+    const name = guestName();
+    const txt = ['v=1','id='+trust.id,'name='+name,'chip=Linux x86-64 CPU','tot='+info.totalMiB,
+      'lend='+budgetMiB,'link='+(lan.wifi?'wifi':'eth'),'cid='+trust.id,'st=ready','port='+transport.port];
+    if (txt.reduce((sum,s) => sum + Buffer.byteLength(s) + 1, 0) > 255) throw new Error('Device name is too long for discovery.');
+    const publisher = launch('avahi-publish-service',['--', name, serviceType, String(transport.port), ...txt],
+      {stdio:['ignore','ignore','pipe'],env:{...process.env,LC_ALL:'C'}});
+    const advertised = new Promise((resolve,reject) => {
+      const timeout = setTimeout(() => reject(new Error('Avahi did not confirm the guest advertisement.')), 7000);
+      let reply = '';
+      publisher.stderr.on('data', piece => {
+        reply = (reply + piece).slice(-2048);
+        if (reply.includes('Established under name')) { clearTimeout(timeout); resolve(); }
+      });
+      finished.then(() => { clearTimeout(timeout); reject(problem || new Error('Guest stopped.')); });
+    });
+    await advertised;
+    await exec('systemd-notify',['--ready','--status=Advertising '+name+' on '+lan.name+' with 4 GiB CPU RAM.'],{timeout:4000});
+    let pressure = 0;
+    watch = setInterval(() => {
+      try {
+        const memory = readMem();
+        pressure = memory.availableMiB < 2048 ? pressure+1 : 0;
+        if (pressure >= 3) stop(new Error('Returning memory to the Dell under pressure.'));
+        if (!os.networkInterfaces()[lan.name]?.some(x => x.address === lan.address)) stop(new Error('LAN interface changed.'));
+      } catch (error) { stop(error); }
+    },2000);
+    await finished;
+    if (problem) throw problem;
+  } finally {
+    clearInterval(watch);
+    ended = true;
+    for (const child of children) child.kill();
+    if (transport) await transport.close();
+    process.removeListener('SIGINT',onSignal); process.removeListener('SIGTERM',onSignal);
+  }
+}
+
+async function main(args) {
+  const [command, ...rest] = args;
+  if (command === 'run') return runGuest();
+  if (command === 'status') return guestStatus();
+  if (command === 'discover') return discoverHosts();
+  if (command === 'start' || command === 'stop') return setLending(command === 'start');
+  if (command === 'pair') {
+    const [hostId,sshTarget] = rest;
+    const target = (await discoverHosts()).find(x => x.id === hostId);
+    if (!target) throw new Error('Open Introduce Device on the Mac, then discover its host ID.');
+    const code = fs.readFileSync(0, 'utf8').trim();
+    return pairGuest({...target, code, sshTarget});
+  }
+  throw new Error('Use status, discover, pair HOST-ID [SSH-ALIAS] (code on stdin), start, or stop.');
+}
+
+module.exports = {guestStatus, discoverHosts, pairGuest, setLending};
+if (require.main === module) main(process.argv.slice(2)).then(result => {
+  if (result !== undefined) console.log(JSON.stringify(result));
+}).catch(error => { console.error(error.message); process.exitCode = 1; });
