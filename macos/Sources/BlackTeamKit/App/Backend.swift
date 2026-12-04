@@ -341,22 +341,28 @@ public final class Backend: @unchecked Sendable {
 
     // MARK: Submit
 
+    public static let minimumHermesContext = 64_000
+
     /// Starts one turn of Chat (`kind` "chat") or Code (`kind` "agent") and returns at once; the job
     /// runs in the background. A repeated `requestId` returns the saved outcome and starts nothing.
+    /// A new desktop Code conversation can choose its engine and pin a saved server for Hermes.
     @discardableResult
     public func submit(message rawMessage: String, kind: String = "chat", mode: String = "balanced", requestId: String,
                        threadId givenThread: String? = nil, project givenProject: String? = nil,
                        workspace workspaceOverride: String? = nil, images uploads: [ImageUpload] = [], from origin: SubmitOrigin = .mac,
-                       useMemory: Bool = true, unattended: UnattendedPolicy? = nil) throws -> SubmitResult {
+                       useMemory: Bool = true, unattended: UnattendedPolicy? = nil, agentEngine: String? = nil,
+                       agentServerModelKey: String? = nil) throws -> SubmitResult {
         try submitCore(message: rawMessage, kind: kind, mode: mode, requestId: requestId, threadId: givenThread, project: givenProject,
-                       workspace: workspaceOverride, images: uploads, from: origin, useMemory: useMemory, nested: nil, room: nil, readOnly: false, unattended: unattended)
+                       workspace: workspaceOverride, images: uploads, from: origin, useMemory: useMemory, nested: nil, room: nil,
+                       readOnly: false, unattended: unattended, agentEngine: agentEngine, agentServerModelKey: agentServerModelKey)
     }
 
     /// `submit`, plus the three things a driven run adds: `nested` makes this a member run beneath a driver (it does not take the one
     /// foreground slot), `room` gives a cloud-model driver its `team` and `delegate` tools, and `readOnly` takes the tools that change files away.
     func submitCore(message rawMessage: String, kind: String, mode: String, requestId: String, threadId givenThread: String?, project givenProject: String?,
                     workspace workspaceOverride: String?, images uploads: [ImageUpload], from origin: SubmitOrigin, useMemory: Bool,
-                    nested: DriverScope?, room: RoomToolHost?, readOnly: Bool, unattended: UnattendedPolicy? = nil) throws -> SubmitResult {
+                    nested: DriverScope?, room: RoomToolHost?, readOnly: Bool, unattended: UnattendedPolicy? = nil,
+                    agentEngine requestedEngine: String? = nil, agentServerModelKey requestedServerKey: String? = nil) throws -> SubmitResult {
         if locked({ closing }) { throw BlackTeamError("Black Team is closing.") }
         // Images are Chat only, and an empty message with images asks for a description, as the daily app does.
         let kinds = try ImageRules.validate(uploads)
@@ -369,10 +375,24 @@ public final class Backend: @unchecked Sendable {
         let threadId = givenThread.flatMap { $0.isEmpty ? nil : $0 }
         if let threadId, !History.validID(threadId) { throw BlackTeamError("Invalid conversation ID.") }
         if let givenProject, !History.validID(givenProject) { throw BlackTeamError("Invalid project.") }
+        let foregroundCode = kind == "agent" && nested == nil && room == nil && !readOnly && unattended == nil
+        if let requestedEngine {
+            guard ["black-team", "hermes"].contains(requestedEngine) else { throw BlackTeamError("Choose Black Team or Hermes for Code.") }
+            guard foregroundCode, origin == .mac, threadId == nil else {
+                throw BlackTeamError("Start a new Code conversation in the desktop app to choose its engine.")
+            }
+        }
+        if let requestedServerKey {
+            guard requestedEngine == "hermes", requestedServerKey.range(of: #"^[a-f0-9]{16}$"#, options: .regularExpression) != nil else {
+                throw BlackTeamError("Choose a saved local server for a new Hermes conversation.")
+            }
+        }
         var parts: [JSONValue] = [threadId.map { .string($0) } ?? .null, .string(message), .string(mode)]
         if kind != "chat" { parts.append(.string(kind)) }
         if let givenProject { parts.append(.string(givenProject)) }
         if !uploads.isEmpty { parts.append(ImageRules.digest(uploads)) }
+        if let requestedEngine { parts.append(["agentEngine": .string(requestedEngine)]) }
+        if let requestedServerKey { parts.append(["agentServerModelKey": .string(requestedServerKey)]) }
         let hash = SHA256.hash(data: Data(JSONValue.array(parts).text().utf8)).map { String(format: "%02x", $0) }.joined()
         if let saved = history.request(requestId) {
             if saved["hash"]?.string != hash { throw BlackTeamError("Request ID was already used for another message.") }
@@ -383,10 +403,7 @@ public final class Backend: @unchecked Sendable {
         if nested == nil, active != nil { throw BlackTeamError("A response is already running. Wait or stop it before sending another.") }
         if let nested, !nested.accepting { throw BlackTeamError("This run has been stopped.") }
         if tuneState.running { throw BlackTeamError("Black Team is optimizing a model for \(Place.this). Wait for it to finish, or stop it, then send your message.") }
-        let config = try configStore.read()
-        if !setupComplete(config) {
-            throw BlackTeamError("Complete model setup in the desktop app first.")
-        }
+        var config = try configStore.read()
         let existing = threadId.flatMap { history.get($0) }
         if threadId != nil && existing == nil { throw BlackTeamError("Conversation not found.") }
         // A conversation with a subscription agent continues only with that agent (`submitAgentTask`), never through this path.
@@ -395,6 +412,19 @@ public final class Backend: @unchecked Sendable {
         }
         if let existing, (existing["kind"]?.string.flatMap { $0.isEmpty ? nil : $0 } ?? "chat") != kind {
             throw BlackTeamError("Start a new conversation to change between Chat and Agent work.")
+        }
+        let storedEngine = existing.map { $0["engine"]?.string ?? ($0["hermesSession"] != nil ? "hermes" : "black-team") }
+        let hermesServerKey = existing?["agentServerModelKey"]?.string ?? requestedServerKey
+        if let hermesServerKey {
+            guard kind == "agent", (storedEngine ?? requestedEngine) == "hermes",
+                  let savedServer = savedModels.find(hermesServerKey), savedServer.source == "server" else {
+                throw BlackTeamError("The saved local server for this Hermes conversation is unavailable. Start a new Code conversation.")
+            }
+            _ = try validateModelFiles(savedServer, cloud: cloudRules)
+            config.model = savedServer
+        }
+        if !setupComplete(config) {
+            throw BlackTeamError("Complete model setup in the desktop app first.")
         }
         // A conversation started inside a project belongs to it, and its Code work happens in the project's folder.
         let wanted = existing != nil ? existing?["project"]?.string : givenProject
@@ -405,18 +435,26 @@ public final class Backend: @unchecked Sendable {
         let privacy = privacyDecision(config: config, existing: existing, project: project, kind: kind, viaPhone: origin == .phone)
         if let refusal = privacy.refusal { throw BlackTeamError(refusal) }
         let cloudModel = config.model.source == "cloud"
-        // Code runs on Black Team's own engine. Hermes runs only in the Linux desktop service, started with its scripts and with
-        // Hermes enabled (Desktop/HermesRunner.swift); the Mac and the terminal program never have the scripts, so never use it.
         var agentEngine: String?
         if kind == "agent" {
-            let hermesSettings = desktopOptions?.scripts == nil ? nil : try? integrations.read()
+            let runnerAvailable = desktopOptions?.scripts.map {
+                FileManager.default.isReadableFile(atPath: $0 + "/" + HermesRunner.runnerName)
+            } ?? false
+            let hermesSettings = runnerAvailable ? try? integrations.read() : nil
             let hermesOn = hermesSettings?.hermes.enabled == true
-            agentEngine = existing.map { $0["engine"]?.string ?? ($0["hermesSession"] != nil ? "hermes" : "black-team") }
-                ?? (hermesOn && hermesSettings?.engine == "hermes" && unattended == nil ? "hermes" : "black-team")   // a scheduled run's limits are Black Team Code's
-            if agentEngine == "hermes" && !hermesOn {
-                throw BlackTeamError("This conversation uses Hermes. Enable it in desktop Settings, or start a new Code conversation.")
+            let ordinaryRun = foregroundCode && existing?["readOnly"]?.bool != true
+            let modelFitsHermes = !cloudModel && config.model.context >= Self.minimumHermesContext
+            let defaultHermes = hermesOn && hermesSettings?.engine == "hermes" && ordinaryRun && modelFitsHermes
+            agentEngine = storedEngine ?? requestedEngine ?? (defaultHermes ? "hermes" : "black-team")
+            if agentEngine == "hermes" {
+                guard hermesOn else {
+                    throw BlackTeamError("This conversation uses Hermes. Enable it in desktop Settings, or start a new Code conversation.")
+                }
+                guard ordinaryRun else { throw BlackTeamError("Hermes requires a foreground Code conversation.") }
+                guard modelFitsHermes else { throw BlackTeamError("Hermes requires a local model configured for at least 64,000 context tokens.") }
+            } else if engine == nil {
+                throw BlackTeamError("Code is unavailable in this build.")
             }
-            if agentEngine != "hermes" && engine == nil { throw BlackTeamError("Code is unavailable in this build.") }
         }
         if kind == "personal" && engine == nil { throw BlackTeamError("Personal mode is unavailable in this build.") }
         if kind == "personal" && cloudModel { throw BlackTeamError("Personal mode requires a local model.") }
@@ -429,6 +467,7 @@ public final class Backend: @unchecked Sendable {
             if cloudModel { thread = thread.setting("provider", .string(cloudHost(config.model.endpoint, rules: cloudRules))) }
         }
         if let agentEngine { thread = thread.setting("engine", .string(agentEngine)) }
+        if let requestedServerKey { thread = thread.setting("agentServerModelKey", .string(requestedServerKey)) }
         // A run that must not touch the memory vault (a team with a cloud member passes local members' results on): this conversation
         // gets no Core, no recalled notes, no memory tools and no journal entry, the same as a conversation that went to a cloud service.
         if !useMemory { thread = thread.setting("noMemory", .bool(true)) }
@@ -461,13 +500,14 @@ public final class Backend: @unchecked Sendable {
         _ = current.observe { [hub] _ in hub.notify() }
         let signal = CancelSignal()
         let ref = ThreadRef(thread)
+        let turnConfig = config
         if let nested {
             // A member run beneath a driver: its own job, signal and conversation, and the foreground slot is left alone.
             let child = ChildRun(threadId: thread["id"]?.string ?? "", job: current, signal: signal, ref: ref, local: config.model.source != "cloud")
             nested.add(child)
             driverMirror(child)
             child.task = Task { [self] in
-                await runJob(job: current, signal: signal, ref: ref, request: request, config: config, kind: kind, mode: mode, project: project,
+                await runJob(job: current, signal: signal, ref: ref, request: request, config: turnConfig, kind: kind, mode: mode, project: project,
                              workspace: workspace, room: nil, under: nested)
             }
             hub.notify()
@@ -475,7 +515,7 @@ public final class Backend: @unchecked Sendable {
         }
         job = current; abort = signal; liveThread = ref
         active = Task { [self] in
-            await runJob(job: current, signal: signal, ref: ref, request: request, config: config, kind: kind, mode: mode, project: project,
+            await runJob(job: current, signal: signal, ref: ref, request: request, config: turnConfig, kind: kind, mode: mode, project: project,
                          workspace: workspace, room: room, under: nil)
         }
         hub.notify()
@@ -489,6 +529,7 @@ public final class Backend: @unchecked Sendable {
         var failure: String?
         func check() throws { if signal.isCancelled { throw CancellationError() } }
         let cloudModel = config.model.source == "cloud"
+        let pinnedServer = ref.value["agentServerModelKey"]?.string != nil
         do {
             try check()
             let endpoint: String
@@ -497,6 +538,9 @@ public final class Backend: @unchecked Sendable {
                 // A cloud model has no process to start. The address is checked again here, so the key goes only to its own host.
                 endpoint = try cloudRules(config.model.endpoint).base
                 headers = try cloudHeaders(config.model.apiKey)
+            } else if pinnedServer {
+                endpoint = try localEndpoint(config.model.endpoint)
+                headers = try serverHeaders(config.model.apiKey)
             } else {
                 endpoint = try await runtime.start()
                 try check()
@@ -504,7 +548,7 @@ public final class Backend: @unchecked Sendable {
                 headers = try await runtime.requestHeaders()
             }
             if kind == "agent" && ref.value["engine"]?.string == "hermes" {
-                // The desktop service's Hermes host (lib/server.cjs ran agentRunner here). Submit refuses it anywhere else.
+                // Submit checks that Hermes is enabled and the desktop runner is installed.
                 guard let scripts = locked({ desktopOptions?.scripts }) else {
                     throw BlackTeamError("This conversation uses Hermes. Enable it in desktop Settings, or start a new Code conversation.")
                 }
@@ -530,7 +574,7 @@ public final class Backend: @unchecked Sendable {
             failure = cancelled ? "Response stopped." : (text.isEmpty ? (cloudModel ? "The cloud response failed." : "The local response failed.") : text)
             outcomeText = failure!
         }
-        if !cloudModel { try? await runtime.setBusy(false) }
+        if !cloudModel && !pinnedServer { try? await runtime.setBusy(false) }
         // The terminal state is announced only after the conversation is saved, so a reader that reacts to it sees the final text.
         var thread = ref.value
         var saved: JSONValue = request

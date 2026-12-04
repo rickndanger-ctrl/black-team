@@ -47,6 +47,7 @@ final class HermesRig {
 
     init(_ test: XCTestCase, runner: String, enabled: Bool = true, withScripts: Bool = true) throws {
         fixture = try BackendFixture(test, server: true)
+        try fixture.rewriteConfig { $0.model.context = 64_000 }
         root = fixture.files.dir + "/hermes"
         scripts = root + "/scripts"
         source = root + "/source"
@@ -200,6 +201,69 @@ final class HermesRunnerTests: XCTestCase {
         XCTAssertEqual(on.fixture.engine.runs.count, 0)
         if let waiting = try await on.backend.status().job?.approval { try on.backend.approve(id: waiting.id, digest: waiting.digest, choice: "deny") }
         await on.backend.waitForIdle()
+    }
+
+    func testExplicitEngineIsPinnedAndPartOfTheRequestIdentity() async throws {
+        let rig = try HermesRig(self, runner: approvalRunner)
+        let backend = rig.backend
+        let requestId = newID()
+        let sent = try backend.submit(message: "Edit", kind: "agent", requestId: requestId, agentEngine: "black-team")
+        XCTAssertEqual(try backend.submit(message: "Edit", kind: "agent", requestId: requestId, agentEngine: "black-team").threadId, sent.threadId)
+        XCTAssertThrowsError(try backend.submit(message: "Edit", kind: "agent", requestId: requestId, agentEngine: "hermes"))
+        await backend.waitForIdle()
+        _ = try backend.submit(message: "Continue", kind: "agent", requestId: newID(), threadId: sent.threadId)
+        await backend.waitForIdle()
+        XCTAssertEqual(backend.history.get(sent.threadId)?["engine"]?.string, "black-team")
+        XCTAssertEqual(rig.fixture.engine.runs.count, 2)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: rig.scripts + "/runs.txt"))
+    }
+
+    func testExplicitHermesRequiresACompatibleForegroundCodeRequest() async throws {
+        let rig = try HermesRig(self, runner: approvalRunner)
+        let backend = rig.backend
+        XCTAssertThrowsError(try backend.submit(message: "Work", kind: "agent", requestId: newID(),
+                                                unattended: UnattendedPolicy(permission: .readOnly), agentEngine: "hermes"))
+        XCTAssertThrowsError(try backend.submitCore(message: "Work", kind: "agent", mode: "balanced", requestId: newID(),
+                                                    threadId: nil, project: nil, workspace: nil, images: [], from: .mac,
+                                                    useMemory: true, nested: nil, room: nil, readOnly: true, agentEngine: "hermes"))
+        XCTAssertThrowsError(try backend.submit(message: "Work", kind: "personal", requestId: newID(), agentEngine: "hermes"))
+        try rig.fixture.rewriteConfig { $0.model.context = 63_999 }
+        XCTAssertThrowsError(try backend.submit(message: "Work", kind: "agent", requestId: newID(), agentEngine: "hermes"))
+        XCTAssertEqual(rig.fixture.runtime.starts, 0)
+    }
+
+    func testHermesUsesPinnedSavedServerWithoutStartingTheSharedRuntime() async throws {
+        let rig = try HermesRig(self, runner: approvalRunner)
+        let backend = rig.backend
+        let current = try backend.configStore.read().model
+        var alternate = current
+        alternate.endpoint = "http://127.0.0.1:8080/v1"
+        alternate.id = "alternate"
+        alternate.apiKey = "alternate-test-key"
+        let key = try backend.savedModels.remember(alternate)
+        let requestId = newID()
+        let sent = try backend.submit(message: "Work", kind: "agent", requestId: requestId,
+                                      agentEngine: "hermes", agentServerModelKey: key)
+        XCTAssertThrowsError(try backend.submit(message: "Work", kind: "agent", requestId: requestId,
+                                                agentEngine: "hermes", agentServerModelKey: String(repeating: "a", count: 16)))
+        await waitUntil("the approval") { (try? await backend.status())?.job?.approval != nil }
+        let pending = try await backend.status().job?.approval
+        let approval = try XCTUnwrap(pending)
+        try backend.approve(id: approval.id, digest: approval.digest, choice: "deny")
+        await backend.waitForIdle()
+        _ = try backend.submit(message: "Continue", kind: "agent", requestId: newID(), threadId: sent.threadId)
+        await backend.waitForIdle()
+
+        XCTAssertEqual(backend.history.get(sent.threadId)?["engine"]?.string, "hermes")
+        XCTAssertEqual(lastMessage(backend, sent.threadId)["content"]?.string, "Resumed")
+        let profile = rig.data + "/hermes/" + sent.threadId + "/config.yaml"
+        let model = try JSONValue.parse(Data(contentsOf: URL(fileURLWithPath: profile)))["model"]
+        XCTAssertEqual(model?["default"]?.string, "alternate")
+        XCTAssertEqual(model?["base_url"]?.string, "http://127.0.0.1:8080/v1")
+        XCTAssertEqual(try rig.environment("OPENAI_API_KEY"), "alternate-test-key")
+        XCTAssertEqual(try backend.configStore.read().model.endpoint, current.endpoint)
+        XCTAssertEqual(rig.fixture.runtime.starts, 0)
+        XCTAssertEqual(rig.fixture.runtime.busy, [])
     }
 
     func testTheServiceOptionTurnsHermesOnInItsStatus() async throws {

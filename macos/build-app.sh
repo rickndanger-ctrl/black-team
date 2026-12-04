@@ -25,6 +25,12 @@ cp "$BIN/BlackTeam" "$APP/Contents/MacOS/BlackTeam"
 cp "$BIN/black-team" "$APP/Contents/MacOS/black-team"
 # SwiftPM's resource bundles (fonts, logo); the app looks for them in Resources.
 for bundle in "$BIN"/*.bundle; do [ -d "$bundle" ] && cp -R "$bundle" "$APP/Contents/Resources/"; done
+# Native Code can run an installed Hermes with its own per-conversation profile.
+# The runner finds the companion plugin beside its scripts folder.
+HERMES_RESOURCES="$APP/Contents/Resources"
+mkdir -p "$HERMES_RESOURCES/scripts" "$HERMES_RESOURCES/plugins/companion-tools"
+cp ../scripts/agent-runner.py "$HERMES_RESOURCES/scripts/"
+cp ../plugins/companion-tools/{plugin.yaml,__init__.py} "$HERMES_RESOURCES/plugins/companion-tools/"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

@@ -71,6 +71,8 @@ struct PendingRequest: Equatable {
     var threadId: String?
     var project: String?
     var images: [DraftImage] = []
+    var agentEngine: String? = nil
+    var agentServerModelKey: String? = nil
 }
 
 func plainMessage(_ error: Error) -> String {
@@ -86,6 +88,9 @@ public final class AppModel: ObservableObject {
     static let launched = Date()
 
     let backend: Backend
+    @Published private(set) var codeEngine = "black-team"
+    @Published private(set) var codeServerModelKey: String?
+    @Published private(set) var connectingNativeHermes = false
     public let version: String
     let drafts = DraftStore()
     let starter = StarterDownload()
@@ -208,8 +213,11 @@ public final class AppModel: ObservableObject {
 
     private static func openBackend() -> (Backend, String?) {
         let version = (Bundle.main.object(forInfoDictionaryKey: "BlackTeamVersion") as? String) ?? "0.1.0-dev"
-        do { return (try Backend(dataFolder: AppPaths.dataFolder(), version: version), nil) }
-        catch {
+        do {
+            let backend = try Backend(dataFolder: AppPaths.dataFolder(), version: version)
+            backend.configureNativeHermes(resources: Bundle.main.resourceURL)
+            return (backend, nil)
+        } catch {
             // A full disk or a locked folder must not stop the window from opening.
             let temp = NSTemporaryDirectory() + "black-team-\(UUID().uuidString.prefix(8))"
             let backend = try! Backend(dataFolder: temp, version: version)
@@ -645,6 +653,34 @@ public final class AppModel: ObservableObject {
 
     // MARK: Conversations
 
+    var nativeHermesAvailable: Bool { backend.nativeHermesAvailable }
+
+    var pinnedCodeServer: String? {
+        if let threadId, !threadId.isEmpty { return thread?["agentServerModelKey"]?.string }
+        return codeEngine == "hermes" ? codeServerModelKey : nil
+    }
+
+    func chooseCodeEngine(_ engine: String, serverModelKey: String? = nil) {
+        guard threadId == nil, pending == nil, !connectingNativeHermes else { return }
+        error = nil
+        if engine == "black-team" {
+            codeEngine = engine
+            codeServerModelKey = nil
+            return
+        }
+        connectingNativeHermes = true
+        Task {
+            defer { connectingNativeHermes = false }
+            do {
+                try await backend.enableInstalledHermesForNative()
+                codeEngine = "hermes"
+                codeServerModelKey = serverModelKey
+            } catch {
+                self.error = plainMessage(error)
+            }
+        }
+    }
+
     /// Sends a message. `false` leaves the words in the composer so nothing is lost.
     @discardableResult
     func send(_ text: String, mode: String, images given: [DraftImage]? = nil) -> Bool {
@@ -667,8 +703,11 @@ public final class AppModel: ObservableObject {
         if pending == nil { pendingPins = pinnedFiles }
         let sentPins = pendingPins
         let prompt = sentPins.isEmpty ? text : "[Pinned files:\n" + sentPins.map { "- \($0)\n" }.joined() + "]\n\n" + text
+        let newCode = currentKind == .agent && threadId == nil && agent == nil
         let payload = pending ?? PendingRequest(id: UUID().uuidString.lowercased(), message: prompt, mode: mode, kind: currentKind,
-                                                threadId: threadId, project: threadId == nil ? projectId : nil, images: images)
+                                                threadId: threadId, project: threadId == nil ? projectId : nil, images: images,
+                                                agentEngine: newCode ? codeEngine : nil,
+                                                agentServerModelKey: newCode && codeEngine == "hermes" ? codeServerModelKey : nil)
         pending = payload
         do {
             let result: SubmitResult
@@ -677,7 +716,8 @@ public final class AppModel: ObservableObject {
                                                      project: payload.project, permission: agentPermission)
             } else {
                 result = try backend.submit(message: payload.message, kind: payload.kind.rawValue, mode: payload.mode, requestId: payload.id,
-                                            threadId: payload.threadId, project: payload.project, images: payload.images.map(\.upload))
+                                            threadId: payload.threadId, project: payload.project, images: payload.images.map(\.upload),
+                                            agentEngine: payload.agentEngine, agentServerModelKey: payload.agentServerModelKey)
             }
             pending = nil
             pinnedFiles.removeAll { sentPins.contains($0) }; pendingPins = []

@@ -254,7 +254,10 @@ struct ComposerBar: View {
                 Spacer(minLength: 8)
                 modelMenu
                 thinkingMenu
-                if kind == .agent { permissionMenu }
+                if kind == .agent {
+                    if model.threadId == nil && model.activeAgent == nil && model.nativeHermesAvailable { codeEngineMenu }
+                    permissionMenu
+                }
                 VoiceDictationButton(dictation: dictation, currentText: text, enabled: available && model.pending == nil) { updated in
                     drafts.set(key, message: updated)
                 }
@@ -301,19 +304,45 @@ struct ComposerBar: View {
     }
 
     /// "Ornith 1.5 9B ▾": switches between any non-cloud model in `model.status?.models`.
-    private var modelMenu: some View {
+    @ViewBuilder private var modelMenu: some View {
         let models = (model.status?.models ?? []).filter { !$0.isCloud }
         let active = models.first(where: \.active)
+        if model.currentKind == .agent, let pinned = model.pinnedCodeServer,
+           let selected = models.first(where: { $0.key == pinned }) {
+            pill(label(selected)).accessibilityLabel("Hermes model: \(label(selected))")
+        } else {
+            Menu {
+                ForEach(models, id: \.key) { item in
+                    Button(label(item)) { model.chooseAgent(nil); Task { await model.switchModel(item.key) } }
+                }
+            } label: {
+                pill(active.map(label) ?? model.modelName)
+            }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .disabled(model.locked || model.busy || models.count <= 1)
+            .accessibilityLabel("Model")
+        }
+    }
+
+    private var codeEngineMenu: some View {
+        let localModels = (model.status?.models ?? []).filter { !$0.isCloud && $0.context >= Backend.minimumHermesContext }
         return Menu {
-            ForEach(models, id: \.key) { item in
-                Button(label(item)) { model.chooseAgent(nil); Task { await model.switchModel(item.key) } }
+            Button("Black Team") { model.chooseCodeEngine("black-team") }
+            if let active = localModels.first(where: { $0.active && $0.source != "server" }) {
+                Button("Hermes · \(label(active))") { model.chooseCodeEngine("hermes") }
+            }
+            ForEach(localModels.filter { $0.source == "server" }, id: \.key) { item in
+                Button("Hermes · \(label(item))") { model.chooseCodeEngine("hermes", serverModelKey: item.key) }
+            }
+            if !localModels.contains(where: { $0.active || $0.source == "server" }) {
+                Text("Hermes requires a local model with at least 64,000 tokens.")
             }
         } label: {
-            pill(active.map(label) ?? model.modelName)
+            pill(model.connectingNativeHermes ? "Opening Hermes…" : model.codeEngine == "hermes" ? "Hermes" : "Black Team")
         }
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-        .disabled(model.locked || model.busy || models.count <= 1)
-        .accessibilityLabel("Model")
+        .disabled(model.locked || model.busy || model.pending != nil || model.connectingNativeHermes)
+        .accessibilityLabel("Code engine")
     }
 
     /// "Fast ▾" / "Balanced ▾" / "Deep ▾": the current depth from `AppModel.paceWords`.
