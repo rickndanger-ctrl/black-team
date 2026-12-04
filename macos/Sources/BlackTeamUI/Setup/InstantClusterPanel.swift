@@ -20,6 +20,7 @@ struct InstantClusterPanel: View {
     var body: some View {
         WorkCard(label: "INSTANT CLUSTER", title: "How Instant Cluster works") {
             CardText("Combine the safe, unused memory on every Black Team Mac on this network into one pool, so a model too big for any one of them fits across all of them.")
+            liveStatusBanner.padding(.top, 14)
             poolBar.padding(.top, 16)
             if let notice = cluster.error { BTBanner(kind: .error, message: notice) { cluster.error = nil }.padding(.top, 14) }
             if let okNotice = cluster.notice { BTBanner(kind: .ok, message: okNotice) { cluster.notice = nil }.padding(.top, 10) }
@@ -32,6 +33,48 @@ struct InstantClusterPanel: View {
         .sheet(item: Binding(get: { cluster.commitmentTarget.map { IdentifiedTarget(value: $0) } }, set: { cluster.commitmentTarget = $0?.value })) { wrapped in
             ClusterCommitmentSheet(model: model, target: wrapped.value)
         }
+    }
+
+    // MARK: Live status & quick disconnect
+
+    private var liveStatusBanner: some View {
+        let isGuest = cluster.snapshot.role == .guest
+        let isHost = cluster.snapshot.role == .host
+        let isActive = isGuest || isHost
+        let dotColor = isActive ? theme.ok : theme.faint
+        let titleText: String = {
+            if isGuest { return String(format: "CONNECTED \u{00B7} Lending %.1f GB to Host", cluster.lendGiB) }
+            if isHost {
+                let n = cluster.snapshot.activePeers.count
+                return "CLUSTER LIVE \u{00B7} Pooling \(n) Mac\(n == 1 ? "" : "s")"
+            }
+            return "DISCONNECTED \u{00B7} Standalone Mode"
+        }()
+        let subtitleText: String = {
+            if isGuest { return "Safe to unplug or take this Mac away after clicking Disconnect." }
+            if isHost { return "Combined memory is active across your paired Macs." }
+            return "Trusted pairings stay saved. Pick a mode below when you want to connect."
+        }()
+        return HStack(spacing: 12) {
+            Circle().fill(dotColor).frame(width: 9, height: 9)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(titleText).font(BTFont.mono(11, .semibold)).foregroundStyle(isActive ? theme.ok : theme.ink2)
+                Text(subtitleText).btBody(11, 1.4, theme.muted)
+            }
+            Spacer(minLength: 8)
+            if isGuest {
+                Button("Disconnect & Reclaim RAM") { Task { await cluster.stopLending() } }
+                    .buttonStyle(.btDanger)
+                    .disabled(cluster.busy)
+            } else if isHost {
+                Button("Disconnect Cluster") { Task { await cluster.stopHosting() } }
+                    .buttonStyle(.btDanger)
+                    .disabled(cluster.busy)
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 12)
+        .background(RoundedRectangle(cornerRadius: 9).fill(isActive ? theme.okBg : theme.field))
+        .overlay(RoundedRectangle(cornerRadius: 9).stroke(isActive ? theme.okLine : theme.line, lineWidth: 1))
     }
 
     // MARK: Pool bar
@@ -150,8 +193,10 @@ struct InstantClusterPanel: View {
     private func peerRow(_ peer: ClusterPeer) -> some View {
         let selected = cluster.selectedPeerIds.contains(peer.nodeId)
         let trusted = cluster.snapshot.trustedNodeIds.contains(peer.nodeId)
+        let active = cluster.snapshot.activePeers.contains(where: { $0.nodeId == peer.nodeId })
         return HStack(spacing: 12) {
-            BTCheckMark(on: selected).onTapGesture {
+            BTCheckMark(on: selected || active).onTapGesture {
+                if cluster.snapshot.role == .host { return }
                 if selected { cluster.selectedPeerIds.remove(peer.nodeId) } else { cluster.selectedPeerIds.insert(peer.nodeId) }
             }
             VStack(alignment: .leading, spacing: 2) {
@@ -160,7 +205,8 @@ struct InstantClusterPanel: View {
             }
             Spacer()
             BTStatusPill(text: linkLabel(peer.linkType), kind: .neutral, compact: true)
-            if trusted { BTStatusPill(text: "TRUSTED", kind: .ok, compact: true) }
+            if active { BTStatusPill(text: "CONNECTED", kind: .ok, compact: true) }
+            else if trusted { BTStatusPill(text: "TRUSTED", kind: .ok, compact: true) }
         }
         .padding(.vertical, 8)
     }
