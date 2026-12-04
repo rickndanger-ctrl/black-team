@@ -1,8 +1,4 @@
 import Foundation
-#if os(macOS)
-import AppKit
-import CoreServices
-#endif
 
 extension PersonalTools {
     private enum MessagesService: String {
@@ -22,41 +18,13 @@ extension PersonalTools {
 
     public static var messagesConnectionProbe: String {
         """
-        with timeout of 15 seconds
+        with timeout of 35 seconds
             tell application id "\(messagesBundleID)"
                 if (count of (\(MessagesService.imessage.scriptAccounts))) is 0 then error "MESSAGES_SIGN_IN_REQUIRED"
             end tell
         end timeout
         """
     }
-
-    #if os(macOS)
-    @MainActor public static func connectMessages() async -> (exitCode: Int32, stdout: String, stderr: String) {
-        if NSRunningApplication.runningApplications(withBundleIdentifier: messagesBundleID).isEmpty {
-            let config = NSWorkspace.OpenConfiguration()
-            config.activates = false
-            let url = URL(fileURLWithPath: "/System/Applications/Messages.app")
-            do { _ = try await NSWorkspace.shared.openApplication(at: url, configuration: config) }
-            catch { return (1, "", "Could not open Messages.") }
-        }
-
-        let permission: OSStatus = await withCheckedContinuation { continuation in
-            DispatchQueue.global(qos: .userInitiated).async {
-                var target = AEDesc()
-                let status = Data(messagesBundleID.utf8).withUnsafeBytes { bytes in
-                    AECreateDesc(DescType(typeApplicationBundleID), bytes.baseAddress, bytes.count, &target)
-                }
-                guard status == noErr else { continuation.resume(returning: OSStatus(status)); return }
-                defer { AEDisposeDesc(&target) }
-                continuation.resume(returning: AEDeterminePermissionToAutomateTarget(
-                    &target, AEEventClass(typeWildCard), AEEventID(typeWildCard), true
-                ))
-            }
-        }
-        guard permission == noErr else { return (1, "", "Messages Automation permission check returned \(permission).") }
-        return await runScript(messagesConnectionProbe)
-    }
-    #endif
 
     private static func messagesRecipient(_ value: String, service: MessagesService) -> String? {
         let handle = value.trimmingCharacters(in: .whitespacesAndNewlines)

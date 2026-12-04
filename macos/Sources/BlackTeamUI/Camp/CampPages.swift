@@ -248,7 +248,7 @@ struct PluginsPage: View {
         if appName == "Messages" {
             NSApp.activate(ignoringOtherApps: true)
             Task {
-                let result = await PersonalTools.connectMessages()
+                let result = await PersonalTools.runScript(PersonalTools.messagesConnectionProbe)
                 connectingApp = nil
                 let granted = result.exitCode == 0 || result.stderr.contains("MESSAGES_SIGN_IN_REQUIRED")
                 messagesAccountVerified = result.exitCode == 0
@@ -257,10 +257,12 @@ struct PluginsPage: View {
                     connectionNote = result.exitCode == 0
                         ? "Messages connected and ready."
                         : "Sign in to iMessage in Messages, then check the connection again."
-                } else {
+                } else if result.stderr.contains("-1743") {
                     UserDefaults.standard.set(false, forKey: Self.grantKey(bundleId))
                     connectionNote = "Allow Messages under Black Team in System Settings → Privacy & Security → Automation. Then check the connection again."
                     if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation") { NSWorkspace.shared.open(url) }
+                } else {
+                    connectionNote = "Messages did not answer the connection check. If macOS asks for permission, allow it, then check the connection again."
                 }
                 refreshConnectionStates()
             }

@@ -101,10 +101,10 @@ else
     LOCAL_IDENTITY="${SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)}"
     [[ -n $LOCAL_IDENTITY ]] || LOCAL_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Apple Development: [^"]*\)".*/\1/p' | head -1)"
   fi
-  if [[ -n $LOCAL_IDENTITY ]] && codesign --force --sign "$LOCAL_IDENTITY" "$APP" >/dev/null 2>&1; then
+  if [[ -n $LOCAL_IDENTITY ]] && codesign --force --entitlements Resources/AppleEvents.entitlements --sign "$LOCAL_IDENTITY" "$APP" >/dev/null 2>&1; then
     echo "signed: $LOCAL_IDENTITY (permissions you grant survive rebuilds)"
   else
-    codesign --force --sign - "$APP" >/dev/null
+    codesign --force --entitlements Resources/AppleEvents.entitlements --sign - "$APP" >/dev/null
     echo 'Note: signed ad-hoc, so macOS will ask for Mail, Calendar and Accessibility access again after every rebuild.' >&2
   fi
 fi
