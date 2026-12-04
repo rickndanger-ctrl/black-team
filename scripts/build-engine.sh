@@ -6,9 +6,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/../macos"
 swift_cmd="${SWIFT:-swift}"
-"$swift_cmd" build -c release --swift-sdk x86_64-swift-linux-musl --product black-team --scratch-path .build/static
+build_args=(-c release --swift-sdk x86_64-swift-linux-musl --product black-team --scratch-path .build/static)
+"$swift_cmd" build "${build_args[@]}"
+bin_path=$("$swift_cmd" build "${build_args[@]}" --show-bin-path)
 mkdir -p .build/engine
-cp .build/static/x86_64-swift-linux-musl/release/black-team .build/engine/black-team.new
+cp "$bin_path/black-team" .build/engine/black-team.new
 strip .build/engine/black-team.new
 mv .build/engine/black-team.new .build/engine/black-team
 echo "engine: $(pwd)/.build/engine/black-team"
