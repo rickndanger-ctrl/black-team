@@ -42,7 +42,7 @@ public actor ClusterDiscovery {
         guard browser == nil else { return }
         let parameters = NWParameters()
         parameters.includePeerToPeer = false
-        let made = NWBrowser(for: .bonjour(type: clusterServiceType, domain: nil), using: parameters)
+        let made = NWBrowser(for: .bonjourWithTXTRecord(type: clusterServiceType, domain: nil), using: parameters)
         made.stateUpdateHandler = { [weak self] state in
             guard let self else { return }
             Task { await self.handleBrowserState(state) }
