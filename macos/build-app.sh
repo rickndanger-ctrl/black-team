@@ -14,6 +14,7 @@ MODE="${1:-}"
 VERSION="${BLACK_TEAM_VERSION:-$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' ../package.json 2>/dev/null | head -1)}"
 VERSION="${VERSION:-0.1.0}"
 ARCH="$(uname -m)"
+REVISION="$(git rev-parse --verify HEAD 2>/dev/null || true)"
 swift build -c release --product BlackTeam
 swift build -c release --product black-team
 BIN="$(swift build -c release --show-bin-path)"
@@ -43,6 +44,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleShortVersionString</key><string>${VERSION%%-*}</string>
   <key>CFBundleVersion</key><string>${BLACK_TEAM_BUILD:-1}</string>
   <key>BlackTeamVersion</key><string>${VERSION}</string>
+  <key>BlackTeamSourceRevision</key><string>${REVISION}</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
