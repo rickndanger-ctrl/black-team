@@ -1,103 +1,200 @@
 import Foundation
-
-// Reads what a GGUF model says about itself: its name, architecture, training
-// context and layer count. Only the header's key-value section is read, never
-// the weights, so a 20 GB file costs a few kilobytes.
+#if os(Linux)
+import Glibc
+#else
+import Darwin
+#endif
 
 private let ggufLimit = 16 * 1024 * 1024
 private let ggufTypes: [UInt32: String] = [0: "u8", 1: "i8", 2: "u16", 3: "i16", 4: "u32", 5: "i32", 6: "f32", 7: "bool", 8: "string", 9: "array", 10: "u64", 11: "i64", 12: "f64"]
 private let ggufSizes: [String: Int] = ["u8": 1, "i8": 1, "u16": 2, "i16": 2, "u32": 4, "i32": 4, "f32": 4, "bool": 1, "u64": 8, "i64": 8, "f64": 8]
+private let ggufShardName = try! NSRegularExpression(pattern: #"^(.+)-([0-9]{5})-of-([0-9]{5})(\.gguf)$"#, options: [.caseInsensitive])
 
 public struct GGUFMetadata: Equatable, Sendable {
     public var version: Int
     public var metadata: [String: JSONValue]
 }
 
-/// Reads the header's key-value pairs. `wanted` chooses which keys are kept (all when nil);
-/// other values are read past and dropped. Arrays keep at most 64 items.
+/// Reads the header's key-value pairs. `wanted` chooses which keys are kept (all when nil).
+/// Arrays keep at most 64 items.
 public func readMetadata(_ file: String, wanted: ((String) -> Bool)? = nil) throws -> GGUFMetadata {
-    guard let handle = FileHandle(forReadingAtPath: file) else { throw BlackTeamError("GGUF model cannot be read: ENOENT.") }
-    defer { try? handle.close() }
-    var buffer = (try? handle.read(upToCount: 64 * 1024)) ?? Data()
-    var capacity = 64 * 1024
-    var at = 0
-    func need(_ bytes: Int) throws {
-        while at + bytes > buffer.count {
-            if capacity >= ggufLimit { throw BlackTeamError("GGUF metadata is larger than expected.") }
-            capacity = min(ggufLimit, capacity * 2)
-            try handle.seek(toOffset: UInt64(buffer.count))
-            let more = (try? handle.read(upToCount: capacity - buffer.count)) ?? Data()
-            if more.isEmpty { throw BlackTeamError("GGUF file ends inside its metadata.") }
-            buffer.append(more)
+    try readGGUF(file, wanted: wanted, missingFileLabel: "ENOENT").metadata
+}
+
+/// Measures all shards of a model. The lazy span is the part of a Qwen4 GGUF
+/// occupied by its per-layer embedding table, which llama.cpp can page from disk.
+public func clusterGGUFSize(_ path: String) throws -> (fileBytes: Int, lazyEmbeddingBytes: Int) {
+    let url = URL(fileURLWithPath: path)
+    let filename = url.lastPathComponent
+    var paths = [path]
+    if let match = ggufShardName.firstMatch(in: filename, range: NSRange(filename.startIndex..., in: filename)) {
+        let name = filename as NSString
+        let index = Int(name.substring(with: match.range(at: 2))) ?? 0
+        let count = Int(name.substring(with: match.range(at: 3))) ?? 0
+        guard count > 0, (1...count).contains(index) else { throw BlackTeamError("Invalid GGUF shard name.") }
+        let prefix = name.substring(with: match.range(at: 1))
+        let suffix = name.substring(with: match.range(at: 4))
+        paths = (1...count).map { number in
+            let shard = prefix + String(format: "-%05d-of-%05d", number, count) + suffix
+            return url.deletingLastPathComponent().appendingPathComponent(shard).path
         }
     }
-    func load<T: FixedWidthInteger>(_ type: T.Type) -> T {
-        buffer.withUnsafeBytes { T(littleEndian: $0.loadUnaligned(fromByteOffset: at, as: T.self)) }
+
+    var fileBytes = 0
+    var lazyEmbeddingBytes = 0
+    var qwen4 = false
+    for (index, shard) in paths.enumerated() {
+        let info = try readGGUF(shard, wanted: { ["general.architecture", "general.alignment", "split.count", "split.no"].contains($0) },
+                                sizeTensors: { metadata in
+                                    qwen4 || (index == 0 && metadata["general.architecture"]?.string == "qwen4exp")
+                                })
+        let metadata = info.metadata.metadata
+        if index == 0 { qwen4 = metadata["general.architecture"]?.string == "qwen4exp" }
+        if paths.count > 1 {
+            guard metadata["split.count"]?.double == Double(paths.count), metadata["split.no"]?.double == Double(index) else {
+                throw BlackTeamError("Invalid split metadata in GGUF shard \(URL(fileURLWithPath: shard).lastPathComponent).")
+            }
+        } else if let count = metadata["split.count"]?.double, count > 1 {
+            throw BlackTeamError("Select a numbered GGUF shard so its sibling files can be found.")
+        }
+        let (total, overflow) = fileBytes.addingReportingOverflow(info.fileBytes)
+        guard !overflow else { throw BlackTeamError("The GGUF shards exceed the supported file size.") }
+        fileBytes = total
+        if info.lazyEmbeddingBytes > 0 {
+            guard lazyEmbeddingBytes == 0 else { throw BlackTeamError("The GGUF has duplicate lazy embedding tensors.") }
+            lazyEmbeddingBytes = info.lazyEmbeddingBytes
+        }
+    }
+    return (fileBytes, lazyEmbeddingBytes)
+}
+
+private func readGGUF(_ file: String, wanted: ((String) -> Bool)?, missingFileLabel: String? = nil,
+                      sizeTensors: ([String: JSONValue]) -> Bool = { _ in false }) throws
+    -> (metadata: GGUFMetadata, fileBytes: Int, lazyEmbeddingBytes: Int) {
+    guard let handle = FileHandle(forReadingAtPath: file) else {
+        throw BlackTeamError("GGUF model cannot be read: \(missingFileLabel ?? URL(fileURLWithPath: file).lastPathComponent).")
+    }
+    defer { try? handle.close() }
+    guard let fileBytes = Int(exactly: try handle.seekToEnd()) else { throw BlackTeamError("The GGUF exceeds the supported file size.") }
+    var at = 0
+    func need(_ count: Int) throws {
+        if count > ggufLimit - at { throw BlackTeamError("GGUF metadata is larger than expected.") }
+        if count > fileBytes - at { throw BlackTeamError("GGUF file ends inside its metadata.") }
+    }
+    func skip(_ count: Int) throws {
+        try need(count)
+        at += count
+    }
+    func read(_ bytes: UnsafeMutableRawBufferPointer) throws {
+        try need(bytes.count)
+        if bytes.isEmpty { return }
+        guard pread(handle.fileDescriptor, bytes.baseAddress, bytes.count, off_t(at)) == bytes.count else {
+            throw BlackTeamError("GGUF file ends inside its metadata.")
+        }
+        at += bytes.count
+    }
+    func integer<T: FixedWidthInteger>(_ type: T.Type) throws -> T {
+        var value: T = 0
+        try withUnsafeMutableBytes(of: &value, read)
+        return T(littleEndian: value)
     }
     func scalar(_ type: String) throws -> JSONValue {
-        let size = ggufSizes[type]!
-        try need(size)
-        let value: JSONValue
         switch type {
-        case "u8": value = .number(Double(load(UInt8.self)))
-        case "i8": value = .number(Double(load(Int8.self)))
-        case "u16": value = .number(Double(load(UInt16.self)))
-        case "i16": value = .number(Double(load(Int16.self)))
-        case "u32": value = .number(Double(load(UInt32.self)))
-        case "i32": value = .number(Double(load(Int32.self)))
-        case "f32": value = .number(Double(Float(bitPattern: load(UInt32.self))))
-        case "bool": value = .bool(load(UInt8.self) != 0)
-        case "u64": value = .number(Double(load(UInt64.self)))
-        case "i64": value = .number(Double(load(Int64.self)))
-        default: value = .number(Double(bitPattern: load(UInt64.self)))
+        case "u8": return .number(Double(try integer(UInt8.self)))
+        case "i8": return .number(Double(try integer(Int8.self)))
+        case "u16": return .number(Double(try integer(UInt16.self)))
+        case "i16": return .number(Double(try integer(Int16.self)))
+        case "u32": return .number(Double(try integer(UInt32.self)))
+        case "i32": return .number(Double(try integer(Int32.self)))
+        case "f32": return .number(Double(Float(bitPattern: try integer(UInt32.self))))
+        case "bool": return .bool(try integer(UInt8.self) != 0)
+        case "u64": return .number(Double(try integer(UInt64.self)))
+        case "i64": return .number(Double(try integer(Int64.self)))
+        default: return .number(Double(bitPattern: try integer(UInt64.self)))
         }
-        at += size
-        return value
     }
-    func unsigned(_ type: String) throws -> UInt64 { UInt64(try scalar(type).double ?? 0) }
-    func string() throws -> String {
-        let length = try unsigned("u64")
-        if length > UInt64(ggufLimit) { throw BlackTeamError("GGUF string is too long.") }
+    func string(keep: Bool = true) throws -> String {
+        let length = try integer(UInt64.self)
+        guard length <= UInt64(ggufLimit) else { throw BlackTeamError("GGUF string is too long.") }
+        if !keep {
+            try skip(Int(length))
+            return ""
+        }
         try need(Int(length))
-        let value = String(decoding: buffer[at..<(at + Int(length))], as: UTF8.self)
-        at += Int(length)
-        return value
+        var data = Data(count: Int(length))
+        try data.withUnsafeMutableBytes(read)
+        return String(decoding: data, as: UTF8.self)
     }
-    func value(_ type: String, _ keep: Bool) throws -> JSONValue {
-        if type == "string" { return .string(try string()) }
+    func value(_ type: String, keep: Bool) throws -> JSONValue {
+        if type == "string" {
+            let text = try string(keep: keep)
+            return keep ? .string(text) : .null
+        }
         if type == "array" {
-            let inner = ggufTypes[UInt32(try unsigned("u32"))]
-            let count = try unsigned("u64")
+            let inner = ggufTypes[try integer(UInt32.self)]
+            let count = try integer(UInt64.self)
             guard let inner, inner != "array" else { throw BlackTeamError("Unsupported GGUF array.") }
-            // Token tables run to hundreds of thousands of entries; only skip through them unless wanted.
+            let retained = keep ? min(64, count) : 0
             var out: [JSONValue] = []
-            var index: UInt64 = 0
-            while index < count {
-                let item = try value(inner, false)
-                if keep && out.count < 64 { out.append(item) }
-                index += 1
+            for _ in 0..<retained { out.append(try value(inner, keep: true)) }
+            let remaining = count - retained
+            if let width = ggufSizes[inner] {
+                guard remaining <= UInt64(ggufLimit / width) else { throw BlackTeamError("GGUF metadata is larger than expected.") }
+                try skip(Int(remaining) * width)
+            } else {
+                for _ in 0..<remaining { _ = try string(keep: false) }
             }
             return keep ? .array(out) : .null
         }
-        return try scalar(type)
+        if keep { return try scalar(type) }
+        try skip(ggufSizes[type]!)
+        return .null
     }
-    try need(4)
-    if String(decoding: buffer[0..<4], as: UTF8.self) != "GGUF" { throw BlackTeamError("Not a GGUF file.") }
-    at = 4
-    let version = Int(try unsigned("u32"))
+
+    guard try integer(UInt32.self) == 0x46554747 else { throw BlackTeamError("Not a GGUF file.") }
+    let version = Int(try integer(UInt32.self))
     if ![2, 3].contains(version) { throw BlackTeamError("Unsupported GGUF version.") }
-    _ = try unsigned("u64") // tensor count
-    let pairs = try unsigned("u64")
+    let tensors = try integer(UInt64.self)
+    let pairs = try integer(UInt64.self)
     if pairs > 100000 { throw BlackTeamError("GGUF metadata is larger than expected.") }
     var metadata: [String: JSONValue] = [:]
     for _ in 0..<pairs {
         let key = try string()
-        guard let type = ggufTypes[UInt32(try unsigned("u32"))] else { throw BlackTeamError("Unsupported GGUF value type.") }
+        guard let type = ggufTypes[try integer(UInt32.self)] else { throw BlackTeamError("Unsupported GGUF value type.") }
         let keep = wanted?(key) ?? true
-        let read = try value(type, keep)
+        let read = try value(type, keep: keep)
         if keep { metadata[key] = read }
     }
-    return GGUFMetadata(version: version, metadata: metadata)
+    let found = GGUFMetadata(version: version, metadata: metadata)
+    guard sizeTensors(metadata), tensors > 0 else { return (found, fileBytes, 0) }
+
+    let alignment = metadata["general.alignment"].map { $0.double.flatMap(Int.init(exactly:)) ?? 0 } ?? 32
+    guard alignment > 0, alignment <= ggufLimit, alignment.nonzeroBitCount == 1 else {
+        throw BlackTeamError("Invalid GGUF tensor alignment.")
+    }
+    var offsets = Set<Int>()
+    var lazyOffset: Int?
+    for _ in 0..<tensors {
+        let name = try string()
+        let dimensions = try integer(UInt32.self)
+        guard (1...4).contains(dimensions) else { throw BlackTeamError("Invalid GGUF tensor dimensions.") }
+        try skip(Int(dimensions) * 8 + 4) // Shape and GGML type.
+        guard let offset = Int(exactly: try integer(UInt64.self)), offset % alignment == 0, offsets.insert(offset).inserted else {
+            throw BlackTeamError("Invalid GGUF tensor offset.")
+        }
+        if name == "per_layer_token_embd.weight" {
+            guard lazyOffset == nil else { throw BlackTeamError("The GGUF has duplicate lazy embedding tensors.") }
+            lazyOffset = offset
+        }
+    }
+    let dataStart = at + (alignment - at % alignment) % alignment
+    let dataBytes = fileBytes - dataStart
+    guard offsets.max().map({ $0 < dataBytes }) ?? true else {
+        throw BlackTeamError("A GGUF tensor offset exceeds its shard's data.")
+    }
+    guard let lazyOffset else { return (found, fileBytes, 0) }
+    let end = offsets.lazy.filter { $0 > lazyOffset }.min() ?? dataBytes
+    return (found, fileBytes, end - lazyOffset)
 }
 
 /// The few facts Black Team uses to start a model well.
