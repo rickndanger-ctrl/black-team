@@ -43,6 +43,18 @@ final class ClusterTests: XCTestCase {
         XCTAssertEqual(runtimeEnvironment([:], enableClusterRPC: true)["GGML_RPC_NO_RDMA"], "1")
         XCTAssertNil(runtimeEnvironment([:])["GGML_RPC_NO_RDMA"])
     }
+    func testQwen4ClustersWithLazyEmbeddingAndDistributedContextBudget() throws {
+        let guest = peer("mini-2")
+        let targets = ["127.0.0.1:1111"]
+        let plan = try TensorSplitPlanner.plan(hostSafeGiB: 10.5, guests: [guest], rpcTargets: targets,
+                                               contextSize: 65_536, modelGiB: 11.06, lazyQwen4: true)
+        XCTAssertEqual(plan.tensorSplit, [39, 61])
+        XCTAssertLessThan(plan.perNodeAllocatedGiB[0], 5.8)
+        XCTAssertLessThan(plan.perNodeAllocatedGiB[1], 9)
+        XCTAssertThrowsError(try TensorSplitPlanner.plan(hostSafeGiB: 10.5, guests: [guest], rpcTargets: targets,
+                                                         contextSize: 65_536, modelGiB: 21.79))
+    }
+
     func testWatchdog() {
         let normal = GuestMemoryWatchdog(memory: { (5 * 1024 * 1024 * 1024, 0) }, onEmergencyReclaim: {})
         XCTAssertEqual(normal.evaluate(reserveFloor: 4608*mib, leasedBytes: 2000*mib), .normal)

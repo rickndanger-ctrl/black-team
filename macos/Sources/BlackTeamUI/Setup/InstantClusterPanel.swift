@@ -359,17 +359,6 @@ struct ClusterCommitmentSheet: View {
         cluster.snapshot.discoveredPeers.contains { cluster.selectedPeerIds.contains($0.nodeId) && $0.linkType == .wifi }
     }
 
-    /// The selected model's real context window, or the old safe default when nothing is selected yet.
-    private var activeModelContext: Int { model.status?.config.model.context ?? 16384 }
-
-    /// The selected model's real file size, or 8 GiB when it cannot be read (no model selected, or a non-GGUF source).
-    private var activeModelGiB: Double {
-        let path = model.status?.config.model.file ?? ""
-        guard !path.isEmpty, let attributes = try? FileManager.default.attributesOfItem(atPath: path),
-              let size = attributes[.size] as? UInt64, size > 0 else { return 8.0 }
-        return Double(size) / 1_073_741_824.0
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("BEFORE YOU CLUSTER").font(BTFont.mono(11)).tracking(1.6).foregroundStyle(theme.warn)
@@ -388,7 +377,7 @@ struct ClusterCommitmentSheet: View {
             HStack(spacing: 12) {
                 Button("Cancel") { cluster.cancelCommitment(); dismiss() }.buttonStyle(.btSecondary)
                 Button("Lock In & Cluster") {
-                    Task { await cluster.confirmCommitment(contextSize: activeModelContext, modelGiB: activeModelGiB); dismiss() }
+                    Task { await cluster.confirmCommitment(model: model.status?.config.model); dismiss() }
                 }.buttonStyle(.btPrimary)
             }
             .padding(.top, 24)
@@ -476,17 +465,6 @@ struct ClusterLockBanner: View {
         _cluster = ObservedObject(wrappedValue: model.cluster)
     }
 
-    /// The selected model's real context window, or the old safe default when nothing is selected yet.
-    private var activeModelContext: Int { model.status?.config.model.context ?? 16384 }
-
-    /// The selected model's real file size, or 8 GiB when it cannot be read (no model selected, or a non-GGUF source).
-    private var activeModelGiB: Double {
-        let path = model.status?.config.model.file ?? ""
-        guard !path.isEmpty, let attributes = try? FileManager.default.attributesOfItem(atPath: path),
-              let size = attributes[.size] as? UInt64, size > 0 else { return 8.0 }
-        return Double(size) / 1_073_741_824.0
-    }
-
     var body: some View {
         VStack(spacing: 8) {
             if cluster.snapshot.role == .host {
@@ -499,11 +477,11 @@ struct ClusterLockBanner: View {
                     action: "Stop Lending & Reclaim RAM") { Task { await cluster.stopLending() } }
             }
             if let text = cluster.snapshot.disconnectedPeerNotice {
-                row(kind: .warn, text: text, action: "Reload on Remaining Devices") { Task { await cluster.reloadOnRemainingDevices(contextSize: activeModelContext, modelGiB: activeModelGiB) } }
+                row(kind: .warn, text: text, action: "Reload on Remaining Devices") { Task { await cluster.reloadOnRemainingDevices(model: model.status?.config.model) } }
             }
             if let peer = cluster.snapshot.returningPeerNotice {
                 row(kind: .notice, text: "\(peer.name) (+\(peer.safeLendMB / 1024) GB) is back \u{2014} Rebalance & Reload (~10s)",
-                    action: "Rebalance & Reload") { Task { await cluster.reloadOnRemainingDevices(contextSize: activeModelContext, modelGiB: activeModelGiB) } }
+                    action: "Rebalance & Reload") { Task { await cluster.reloadOnRemainingDevices(model: model.status?.config.model) } }
             }
             if cluster.snapshot.localNetworkDenied {
                 row(kind: .warn, text: "Black Team cannot see your local network, so Instant Cluster cannot find other Macs.", action: "Open Local Network Settings") {

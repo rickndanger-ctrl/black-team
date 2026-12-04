@@ -101,7 +101,7 @@ public actor ClusterCoordinator {
     /// records the active plan. The caller still has to stop and start the runtime to actually reload the model;
     /// that ~10 second reload is exactly what the pre-join commitment sheet warns about.
     public func confirmAndStartHostCluster(selectedPeers: [ClusterPeer], rpcTargets: [String], contextSize: Int, modelGiB: Double,
-                                            hostSafeGiB: Double, commitmentAcknowledged: Bool) async throws {
+                                            hostSafeGiB: Double, commitmentAcknowledged: Bool, lazyQwen4: Bool = false) async throws {
         guard commitmentAcknowledged else {
             throw BlackTeamError("Review the reload and stay-connected commitment before clustering.")
         }
@@ -135,7 +135,7 @@ public actor ClusterCoordinator {
         let plan: ClusterLaunchPlan
         do {
             plan = try TensorSplitPlanner.plan(hostSafeGiB: hostSafeGiB, guests: selectedPeers, rpcTargets: rpcTargets,
-                                               contextSize: contextSize, modelGiB: modelGiB)
+                                               contextSize: contextSize, modelGiB: modelGiB, lazyQwen4: lazyQwen4)
         } catch {
             for tunnel in startedTunnels.values { await tunnel.stop() }
             throw error
@@ -433,12 +433,12 @@ public actor ClusterCoordinator {
     }
 
     /// "Reload on Remaining Devices": re-plans across whatever peers are still active and restarts the model.
-    public func reloadOnRemainingDevices(contextSize: Int, modelGiB: Double, hostSafeGiB: Double) async throws {
+    public func reloadOnRemainingDevices(contextSize: Int, modelGiB: Double, hostSafeGiB: Double, lazyQwen4: Bool = false) async throws {
         snap.disconnectedPeerNotice = nil
         guard !snap.activePeers.isEmpty else { await stopHostCluster(); return }
         let rpcTargets = Array((snap.activePlan?.rpcTargets ?? []).prefix(snap.activePeers.count))
         let plan = try TensorSplitPlanner.plan(hostSafeGiB: hostSafeGiB, guests: snap.activePeers, rpcTargets: rpcTargets,
-                                               contextSize: contextSize, modelGiB: modelGiB)
+                                               contextSize: contextSize, modelGiB: modelGiB, lazyQwen4: lazyQwen4)
         await runtime.setClusterPlan(plan)
         snap.activePlan = plan
         publish()

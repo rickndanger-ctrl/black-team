@@ -86,7 +86,7 @@ final class ClusterViewModel: ObservableObject {
     func cancelCommitment() { commitmentTarget = nil }
 
     /// "Lock In & Cluster" from the commitment sheet.
-    func confirmCommitment(contextSize: Int, modelGiB: Double) async {
+    func confirmCommitment(model: ModelConfig?) async {
         guard let target = commitmentTarget else { return }
         commitmentTarget = nil
         switch target {
@@ -94,9 +94,12 @@ final class ClusterViewModel: ObservableObject {
             let peers = snapshot.discoveredPeers.filter { selectedPeerIds.contains($0.nodeId) }
             guard let coordinator else { return }
             await run {
+                guard let model else { throw BlackTeamError("Choose a local GGUF model before clustering.") }
+                let budget = try await Task.detached { try ClusterModelBudget(model) }.value
                 let rpcTargets = try await self.reservedRPCTargets(for: peers)
-                try await coordinator.confirmAndStartHostCluster(selectedPeers: peers, rpcTargets: rpcTargets, contextSize: contextSize,
-                                                                  modelGiB: modelGiB, hostSafeGiB: self.localHostBudgetGiB, commitmentAcknowledged: true)
+                try await coordinator.confirmAndStartHostCluster(selectedPeers: peers, rpcTargets: rpcTargets, contextSize: model.context,
+                                                                  modelGiB: budget.weightsGiB, hostSafeGiB: self.localHostBudgetGiB,
+                                                                  commitmentAcknowledged: true, lazyQwen4: budget.lazyQwen4)
             }
         case .guest:
             guard let coordinator else { return }
@@ -164,9 +167,14 @@ final class ClusterViewModel: ObservableObject {
         await coordinator.dismissDisconnectedPeerNotice()
     }
 
-    func reloadOnRemainingDevices(contextSize: Int, modelGiB: Double) async {
+    func reloadOnRemainingDevices(model: ModelConfig?) async {
         guard let coordinator else { return }
-        await run { try await coordinator.reloadOnRemainingDevices(contextSize: contextSize, modelGiB: modelGiB, hostSafeGiB: self.localHostBudgetGiB) }
+        await run {
+            guard let model else { throw BlackTeamError("Choose a local GGUF model before clustering.") }
+            let budget = try await Task.detached { try ClusterModelBudget(model) }.value
+            try await coordinator.reloadOnRemainingDevices(contextSize: model.context, modelGiB: budget.weightsGiB,
+                                                            hostSafeGiB: self.localHostBudgetGiB, lazyQwen4: budget.lazyQwen4)
+        }
     }
 
     func openLocalNetworkSettings() {
