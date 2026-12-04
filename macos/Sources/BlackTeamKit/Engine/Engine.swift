@@ -306,10 +306,11 @@ public final class Engine: @unchecked Sendable {
         let vault = cloudThread ? nil : self.vault
         let remembers = vault != nil
         var schemas = tools.schemas.array ?? []
-        let changing: Set<String> = ["edit", "write", "run", "publish", "save_skill"]
+        let changing: Set<String> = ["edit", "write", "run", "publish", "save_skill", "remember", "forget", "replace", "schedule_task"]
         if readOnly { schemas = schemas.filter { !changing.contains($0["function"]?["name"]?.string ?? "") } }
         if room != nil { schemas += RoomTools.schemas }
-        if remembers { schemas += MEMORY_TOOLS.array ?? [] }
+        if remembers { schemas += (MEMORY_TOOLS.array ?? []).filter { !(readOnly && changing.contains($0["function"]?["name"]?.string ?? "")) } }
+        if unattended != nil { schemas.removeAll { $0["function"]?["name"]?.string == "schedule_task" } }
         // Skills, like the vault, are not used in a conversation that is sent to a cloud service.
         let skills = cloudThread ? nil : skillStore
         if skills != nil { schemas += SkillTools.schemas.filter { !(readOnly && changing.contains($0["function"]?["name"]?.string ?? "")) } }
@@ -331,7 +332,7 @@ public final class Engine: @unchecked Sendable {
             system += "\nYou have a live in-harness multi-tab `browser` tool shown in the right sidebar, read-only for this run: open URLs or search the web, read an indexed snapshot of a page's text and interactive elements, open several URLs at once across tabs, or list/close tabs. It cannot click, type, or run script, and there is no `computer` tool."
         }
         if remembers {
-            system += "\nYou have a memory that lasts across conversations. Use recall when a task refers to earlier work or to the user's preferences, and remember to save a lasting fact once you have verified it."
+            system += readOnly ? "\nYou have a memory that lasts across conversations. Use recall when a task refers to earlier work or the user's preferences." : "\nYou have a memory that lasts across conversations. Use recall when a task refers to earlier work or to the user's preferences, and remember to save a lasting fact once you have verified it."
             if let core = memory.core, !core.isEmpty { system += "\n\nWhat you already know about the user:\n\(core)" }
         }
         // The list of skills is read once per conversation, so the cached prompt stays valid; a skill saved later is found with `skill`.
@@ -347,7 +348,7 @@ public final class Engine: @unchecked Sendable {
         let offered = schemas
         let dispatch: (String, JSONValue) async -> ToolResult = { name, given in
             let args = ToolArguments.coerced(name, given, in: offered)
-            if readOnly, changing.contains(name) { return ToolResult(output: "Error: this job is read-only, so \(name) is not available.", log: nil, error: true) }
+            if (readOnly && changing.contains(name)) || (unattended != nil && name == "schedule_task") { return ToolResult(output: "Error: this job is read-only, so \(name) is not available.", log: nil, error: true) }
             if let room, RoomTools.names.contains(name) {
                 let reply = await room.callTool(name, args)
                 return ToolResult(output: reply.text, log: "\(name) \(EText.prefix(args["member"]?.string ?? "", 40))", error: reply.isError)
@@ -636,7 +637,7 @@ public final class Engine: @unchecked Sendable {
             if let meter = job.meter { turn.set("meter", meter.json) }
             // A journal entry is a convenience; the turn itself succeeded.
             // No journal entry for a cloud conversation: nothing is written to the vault from it.
-            if let vault { _ = try? vault.journal(workspace, request: request, log: Array(memory.log.dropFirst(logStart)), outcome: answer) }
+            if !readOnly, let vault { _ = try? vault.journal(workspace, request: request, log: Array(memory.log.dropFirst(logStart)), outcome: answer) }
             try saveMemory(threadId, memory); if !cloud { try saveProfile(identity, memory) }
         } catch {
             let cancelled = stop.isCancelled || Task.isCancelled || error is CancellationError

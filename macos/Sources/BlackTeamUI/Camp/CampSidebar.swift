@@ -29,6 +29,7 @@ struct CampSidebar: View {
                     NavRow(title: "Chat", icon: .chat, selected: model.campPage == .chat) { model.showCamp(.chat) }
                     NavRow(title: "Models", icon: .chip, selected: model.campPage == .models) { model.showCamp(.models) }
                     NavRow(title: "Harnesses", icon: .terminal, selected: model.campPage == .harnesses) { model.showCamp(.harnesses) }
+                    NavRow(title: "Schedules", symbol: "calendar", badge: model.waitingCount, selected: model.campPage == .schedules) { model.showCamp(.schedules) }
                     NavRow(title: "Settings", symbol: "gearshape", selected: model.campPage == .settings) { model.showCamp(.settings) }
                 }
                 Button { model.newConversation() } label: {

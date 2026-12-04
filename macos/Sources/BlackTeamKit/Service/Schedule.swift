@@ -293,8 +293,8 @@ public final class ScheduleStore: @unchecked Sendable {
         let name = schedule.name.trimmingCharacters(in: .whitespacesAndNewlines)
         if name.isEmpty || name.count > 60 { throw BlackTeamError("Give the schedule a name of up to 60 characters.") }
         let message = schedule.message.trimmingCharacters(in: .whitespacesAndNewlines)
-        if message.isEmpty || message.count > maxMessage { throw BlackTeamError("Enter a message of up to 16,000 characters.") }
-        if !["chat", "agent"].contains(schedule.kind) { throw BlackTeamError("Choose Chat or Code.") }
+        if (message.isEmpty && schedule.kind != "rematch") || message.count > maxMessage { throw BlackTeamError("Enter a message of up to 16,000 characters.") }
+        if !["chat", "agent", "rematch"].contains(schedule.kind) { throw BlackTeamError("Choose Chat or Code.") }
         if let project = schedule.project, !History.validID(project) { throw BlackTeamError("Invalid project.") }
         try schedule.when.validate()
     }
@@ -308,6 +308,7 @@ public final class ScheduleStore: @unchecked Sendable {
         var schedule = given
         schedule.name = given.name.trimmingCharacters(in: .whitespacesAndNewlines)
         schedule.message = given.message.trimmingCharacters(in: .whitespacesAndNewlines)
+        if schedule.kind == "rematch" && schedule.message.isEmpty { schedule.message = "Overnight Rematch" }
         if let index = saved.schedules.firstIndex(where: { $0.id == schedule.id }) {
             // Editing keeps what the runs have recorded; a changed time is worked out again.
             let old = saved.schedules[index]

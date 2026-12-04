@@ -63,6 +63,22 @@ public final class ServiceHooks: @unchecked Sendable {
         await supervisor.stop()
     }
 
+    func startLocalScheduler() {
+        controlLock.lock(); defer { controlLock.unlock() }
+        guard scheduler == nil else { return }
+        let settings = self.settings
+        let made = Scheduler(backend: backend, store: schedules, inbox: inbox, settings: { settings.read() }, now: now, calendar: calendar)
+        scheduler = made
+        made.start()
+    }
+
+    func stopLocalScheduler() {
+        controlLock.lock(); defer { controlLock.unlock() }
+        guard mode == .window else { return }
+        scheduler?.stop()
+        scheduler = nil
+    }
+
     /// A window (not the command) just talked to the service.
     func noteWindow() { idle?.noteWindow() }
 

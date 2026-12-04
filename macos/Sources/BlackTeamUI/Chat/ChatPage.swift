@@ -195,6 +195,21 @@ struct ComposerBar: View {
             && (model.pending != nil || hasImages || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         let dynamicHeight = Self.composerHeight(for: model.pending?.message ?? text)
         VStack(alignment: .leading, spacing: 8) {
+            if !model.pinnedFiles.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(model.pinnedFiles, id: \.self) { path in
+                            HStack(spacing: 5) {
+                                Image(systemName: (try? URL(fileURLWithPath: path).resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true ? "folder" : "doc")
+                                Text(URL(fileURLWithPath: path).lastPathComponent).lineLimit(1)
+                                Button { model.removePinnedFile(path) } label: { Image(systemName: "xmark").font(.system(size: 9)) }.buttonStyle(.plain).disabled(model.pending != nil || model.sending).help("Remove \(path)")
+                            }.font(BTFont.body(11)).foregroundStyle(theme.muted).padding(.horizontal, 9).padding(.vertical, 5)
+                                .background(RoundedRectangle(cornerRadius: 6).fill(theme.surface2))
+                                .overlay(RoundedRectangle(cornerRadius: 6).stroke(theme.line, lineWidth: 1)).help(path)
+                        }
+                    }
+                }
+            }
             composerField(key: key, kind: kind)
                 .frame(height: dynamicHeight)
                 .animation(.easeOut(duration: 0.12), value: dynamicHeight)
@@ -202,6 +217,10 @@ struct ComposerBar: View {
             HStack(alignment: .center, spacing: 10) {
                 // Images are Chat only: in Code the button is absent, not disabled.
                 if kind == .chat { filesButton }
+                Button { model.pickPinnedFiles() } label: {
+                    Image(systemName: "paperclip").font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.muted)
+                        .frame(width: 28, height: 28).contentShape(Rectangle())
+                }.buttonStyle(.plain).disabled(model.sending || model.pending != nil).help("Pin files or folders").accessibilityLabel("Pin files or folders")
                 if let project = model.activeProject { projectChip(project) }
                 if let usage = model.usage { UsageLine(usage: usage) } else if let meter = model.meter { SpeedMeterView(meter: meter) }
                 Spacer(minLength: 8)

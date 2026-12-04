@@ -138,12 +138,13 @@ struct NavRow: View {
     var icon: BTIcon?
     var symbol: String?
     var arrow = false
+    var badge = 0
     let selected: Bool
     let action: () -> Void
     @Environment(\.btTheme) private var theme
 
-    init(title: String, icon: BTIcon? = nil, symbol: String? = nil, arrow: Bool = false, selected: Bool, action: @escaping () -> Void) {
-        self.title = title; self.icon = icon; self.symbol = symbol; self.arrow = arrow; self.selected = selected; self.action = action
+    init(title: String, icon: BTIcon? = nil, symbol: String? = nil, arrow: Bool = false, badge: Int = 0, selected: Bool, action: @escaping () -> Void) {
+        self.title = title; self.icon = icon; self.symbol = symbol; self.arrow = arrow; self.badge = badge; self.selected = selected; self.action = action
     }
 
     var body: some View {
@@ -155,6 +156,7 @@ struct NavRow: View {
                 else if let symbol { Image(systemName: symbol).font(.system(size: 13, weight: .medium)).foregroundStyle(selected ? theme.accent : theme.muted).frame(width: 16, height: 16) }
                 Text(title).font(BTFont.body(12.5, selected ? .semibold : .medium)).lineLimit(1)
                 Spacer(minLength: 0)
+                if badge > 0 { Text("\(badge)").font(BTFont.mono(9, .semibold)).foregroundStyle(theme.accent) }
                 if arrow { IconView(.arrow, size: 14).foregroundStyle(theme.faint) }
             }
             .foregroundStyle(selected ? theme.ink : theme.muted)

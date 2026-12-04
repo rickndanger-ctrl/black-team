@@ -4,7 +4,7 @@ import BlackTeamKit
 
 /// The two windows: the Command center ("Black Team") and Camp ("Black Team Camp").
 public enum CommandPage: String { case overview, diagnostics }
-public enum CampPage: String { case chat, models, harnesses, settings, room, memory, plugins, dsh, servers }
+public enum CampPage: String { case chat, models, harnesses, schedules, settings, room, memory, plugins, dsh, servers }
 
 /// The two tabs of the Right Inspector Sidebar.
 enum InspectorTab: String { case code, browser }
@@ -98,6 +98,10 @@ public final class AppModel: ObservableObject {
     public var openCamp: () -> Void = {}
     public var openCommand: () -> Void = {}
 
+    @Published var schedulesSnapshot: SchedulesSnapshot?
+    @Published var pinnedFiles: [String] = []
+    private var pendingPins: [String] = []
+    var waitingCount: Int { schedulesSnapshot?.inbox.filter(\.isWaiting).count ?? 0 }
     @Published var status: BackendStatus?
     @Published var statusFailure: String?
     @Published var commandPage: CommandPage = .overview
@@ -215,6 +219,8 @@ public final class AppModel: ObservableObject {
 
     private func start() {
         let backend = self.backend
+        backend.startInAppScheduler()
+        refreshSchedules()
         // Phone access listens from launch if it was left on. A port that is taken is shown on the Servers page.
         loops.append(Task { [weak self] in
             do { try await backend.startPhoneAccess() } catch { self?.phone.error = plainMessage(error) }
@@ -302,9 +308,32 @@ public final class AppModel: ObservableObject {
                 if failure != lastRuntimeError { lastRuntimeError = failure; if !failure.isEmpty { note("\(modelName): \(failure)") } }
             } catch { statusFailure = plainMessage(error) }
             updateThread()
+            refreshSchedules()
         } while refreshAgain
         refreshing = false
     }
+
+    func refreshSchedules() { let next = backend.schedulesSnapshot(); if next != schedulesSnapshot { schedulesSnapshot = next } }
+
+    @discardableResult
+    func saveSchedule(id: String? = nil, name: String, message: String, kind: String, when: ScheduleWhen,
+                      permission: UnattendedPermission, model: String? = nil, project: String? = nil, enabled: Bool = true) -> Bool {
+        do {
+            try backend.saveSchedule(id: id, name: name, message: message, kind: kind, when: when, permission: permission, model: model, project: project, enabled: enabled)
+            refreshSchedules(); return true
+        } catch { self.error = plainMessage(error); return false }
+    }
+    func deleteSchedule(id: String) { do { try backend.deleteSchedule(id: id); refreshSchedules() } catch { self.error = plainMessage(error) } }
+    func toggleSchedule(id: String, enabled: Bool) { do { try backend.setScheduleEnabled(id: id, enabled: enabled); refreshSchedules() } catch { self.error = plainMessage(error) } }
+    func runScheduleNow(id: String) { do { try backend.runScheduleNow(id: id); refreshSchedules() } catch { self.error = plainMessage(error) } }
+    func answerInbox(id: String, approve: Bool) { do { try backend.answerInbox(id: id, approve: approve); refreshSchedules() } catch { self.error = plainMessage(error) } }
+    func dismissInboxNote(id: String) { do { try backend.dismissInboxNote(id: id); refreshSchedules() } catch { self.error = plainMessage(error) } }
+    func pickPinnedFiles() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true; panel.canChooseDirectories = true; panel.allowsMultipleSelection = true
+        if panel.runModal() == .OK { for url in panel.urls where !pinnedFiles.contains(url.path) { pinnedFiles.append(url.path) } }
+    }
+    func removePinnedFile(_ path: String) { pinnedFiles.removeAll { $0 == path } }
 
     // MARK: What the screens ask
 
@@ -629,7 +658,10 @@ public final class AppModel: ObservableObject {
             if check.refused { refusal = check; return false }
         }
         refusal = nil
-        let payload = pending ?? PendingRequest(id: UUID().uuidString.lowercased(), message: text, mode: mode, kind: currentKind,
+        if pending == nil { pendingPins = pinnedFiles }
+        let sentPins = pendingPins
+        let prompt = sentPins.isEmpty ? text : "[Pinned files:\n" + sentPins.map { "- \($0)\n" }.joined() + "]\n\n" + text
+        let payload = pending ?? PendingRequest(id: UUID().uuidString.lowercased(), message: prompt, mode: mode, kind: currentKind,
                                                 threadId: threadId, project: threadId == nil ? projectId : nil, images: images)
         pending = payload
         do {
@@ -642,6 +674,7 @@ public final class AppModel: ObservableObject {
                                             threadId: payload.threadId, project: payload.project, images: payload.images.map(\.upload))
             }
             pending = nil
+            pinnedFiles.removeAll { sentPins.contains($0) }; pendingPins = []
             let key = draftKey
             threadId = result.threadId
             thread = backend.thread(result.threadId)
@@ -652,13 +685,14 @@ public final class AppModel: ObservableObject {
             // A message the Backend already saved is recovered, not sent twice.
             if let saved = backend.request(payload.id) {
                 pending = nil
+                pinnedFiles.removeAll { sentPins.contains($0) }; pendingPins = []
                 threadId = saved.threadId
                 thread = backend.thread(saved.threadId)
                 drafts.clear(draftKey)
                 Task { await refresh() }
                 return true
             }
-            if error is BlackTeamError { pending = nil }
+            if error is BlackTeamError { pending = nil; pendingPins = [] }
             let check = agent.map { backend.agentPrivacyCheck(service: $0, threadId: payload.threadId, project: payload.project) }
                 ?? backend.privacyCheck(threadId: payload.threadId, project: payload.project, kind: payload.kind.rawValue)
             if check.refused { refusal = check; return false }

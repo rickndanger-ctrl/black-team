@@ -36,6 +36,28 @@ public struct ToolArtifact: Codable, Equatable, Sendable {
     }
 }
 
+public struct ScheduleDraft: Codable, Equatable, Sendable {
+    public var name: String
+    public var message: String
+    public var kind: String
+    public var whenText: String
+    public var when: ScheduleWhen
+    public var permission: UnattendedPermission
+    public var model: String?
+    public var project: String?
+    public static let scheduleDraftMarker = "__BT_SCHEDULE_DRAFT__:"
+
+    public init(name: String, message: String, kind: String, whenText: String, when: ScheduleWhen, permission: UnattendedPermission, model: String? = nil, project: String? = nil) {
+        self.name = name; self.message = message; self.kind = kind; self.whenText = whenText
+        self.when = when; self.permission = permission; self.model = model; self.project = project
+    }
+    public static func extract(from text: String) -> ScheduleDraft? {
+        guard let range = text.range(of: scheduleDraftMarker) else { return nil }
+        let line = text[range.upperBound...].split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first ?? ""
+        return try? JSONDecoder().decode(Self.self, from: Data(line.utf8))
+    }
+}
+
 /// What one tool call returns: the text the model reads, a line for the work log, and any change or attachment.
 public struct ToolResult: Equatable, Sendable {
     public var output: String
@@ -88,6 +110,12 @@ public final class Tools: @unchecked Sendable {
         entry("todo", "Replace your todo list. Keep it current: it survives when older tool output is trimmed.", param(["items": ["type": "array", "maxItems": 40, "items": ["type": "object", "properties": ["text": ["type": "string"], "done": ["type": "boolean"]], "required": ["text"]]]], ["items"])),
         entry("publish", "Attach a finished workspace file to the conversation so it can be downloaded on the phone.", param(["path": ["type": "string", "minLength": 1]], ["path"])),
         entry("map", "Ask the code map of the workspace which files and functions relate to a question. Returns names with paths and line numbers. Use it before reading many files. Code only.", param(["question": ["type": "string", "minLength": 1, "maxLength": 500], "refresh": ["type": "boolean", "description": "Rebuild the map first, after large changes"]], ["question"])),
+        entry("schedule_task", "Propose a schedule for the user to confirm. Never creates it.", param([
+            "name": ["type": "string"], "message": ["type": "string"],
+            "kind": ["type": "string", "enum": ["chat", "agent", "rematch"]], "when": ["type": "string"],
+            "permission": ["type": "string", "enum": ["read-only", "ask", "allow-in-project"]],
+            "model": ["type": "string"], "project": ["type": "string"]
+        ], ["name", "message", "kind", "when"])),
     ]
     /// The tool list sent to the model: a JSON array of `{type: "function", function: {name, description, parameters}}`.
     public static let SCHEMAS: JSONValue = .array(schemaList)
@@ -158,6 +186,7 @@ public final class Tools: @unchecked Sendable {
     public var schemas: JSONValue {
         guard var all = Tools.SCHEMAS.array else { return .array([]) }
         // A read-only scheduled run is not even offered the tools that change things.
+        if unattended != nil { all.removeAll { $0["function"]?["name"]?.string == "schedule_task" } }
         if unattended == .readOnly { all = all.filter { !Tools.changing.contains($0["function"]?["name"]?.string ?? "") } }
         if !graph.isEmpty && !graphDir.isEmpty { return .array(all) }
         return .array(all.filter { $0["function"]?["name"]?.string != "map" })
@@ -688,9 +717,9 @@ public final class Tools: @unchecked Sendable {
 
     /// Runs one tool call by name. Failures come back as a result the model can read, never as a thrown error.
     public func call(_ name: String, _ args: JSONValue? = nil) async -> ToolResult {
-        let names = ["read", "search", "list", "edit", "write", "run", "map", "todo", "publish"]
+        let names = ["schedule_task", "read", "search", "list", "edit", "write", "run", "map", "todo", "publish"]
         guard names.contains(name) else { return ToolResult(output: "Unknown tool \(name). Tools: \(names.joined(separator: ", ")).", log: nil, error: true) }
-        if unattended == .readOnly, Tools.changing.contains(name) {
+        if (unattended == .readOnly && Tools.changing.contains(name)) || (unattended != nil && name == "schedule_task") {
             return ToolResult(output: "Error: this scheduled task is read-only. It can read and search, but it cannot change files or run commands.", log: nil, error: true)
         }
         // The arguments are checked against the tool's own schema first; a mismatch goes back to the model as the answer.
@@ -698,6 +727,21 @@ public final class Tools: @unchecked Sendable {
         let arguments = args?.object ?? [:]
         do {
             switch name {
+            case "schedule_task":
+                let words = arguments["when"]?.string ?? ""
+                let when = try ScheduleWhen.parse(words)
+                try when.validate()
+                guard let permission = UnattendedPermission(rawValue: arguments["permission"]?.string ?? "ask") else { throw BlackTeamError("Choose a valid permission.") }
+                let name = (arguments["name"]?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                let kind = arguments["kind"]?.string ?? ""
+                var message = (arguments["message"]?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                if kind == "rematch" && message.isEmpty { message = "Overnight Rematch" }
+                let model = arguments["model"]?.string.flatMap { $0.isEmpty ? nil : $0 }
+                let project = arguments["project"]?.string.flatMap { $0.isEmpty ? nil : $0 }
+                try ScheduleStore.validate(Schedule(name: name, project: project, kind: kind, message: message, model: model, when: when, permission: permission))
+                let draft = ScheduleDraft(name: name, message: message, kind: kind, whenText: words, when: when, permission: permission, model: model, project: project)
+                let json = String(decoding: try JSONEncoder().encode(draft), as: UTF8.self)
+                return ToolResult(output: "Proposed \(name), \(when.describe()). Click Create Schedule on the confirmation card.\n" + ScheduleDraft.scheduleDraftMarker + json, log: nil)
             case "read": return try read(arguments)
             case "search": return try await search(arguments)
             case "list": return try list(arguments)

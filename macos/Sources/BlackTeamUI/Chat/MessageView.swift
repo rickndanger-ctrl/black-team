@@ -89,6 +89,9 @@ struct MessageView: View, Equatable {
                 }
                 if !message.changes.isEmpty { ChangesView(changes: message.changes, busy: busy) { model.undo($0) }.padding(.top, 14) }
                 if !message.events.isEmpty { WorkLogView(events: message.events).padding(.top, 14) }
+                if let draft = ScheduleDraft.extract(from: message.content) ?? message.events.lazy.compactMap({ ScheduleDraft.extract(from: $0.output) }).first {
+                    ScheduleConfirmationCard(model: model, draft: draft).padding(.top, 14)
+                }
                 ForEach(message.artifacts) { file in FileCard(file: file, model: model).padding(.top, 14) }
                 if message.state == "done" { WorkSummaryBadge(message: message, model: model) }
                 footer
@@ -293,5 +296,31 @@ private struct RememberLink: View {
         .buttonStyle(.plain).padding(.top, 10)
         .help("Save this reply to the Black Team vault")
         .onHover { hover = $0 }
+    }
+}
+
+private struct ScheduleConfirmationCard: View {
+    let model: AppModel
+    let draft: ScheduleDraft
+    @State private var scheduled = false
+    @State private var dismissed = false
+    @Environment(\.btTheme) private var theme
+    var body: some View {
+        if !dismissed {
+            VStack(alignment: .leading, spacing: 8) {
+                Text(scheduled ? "Scheduled" : "SCHEDULE PROPOSAL").font(BTFont.mono(10, .semibold)).foregroundStyle(theme.accent)
+                Text(draft.name).font(BTFont.body(15, .semibold)).foregroundStyle(theme.ink)
+                Text("\(draft.when.describe()) · \(scheduleKindTitle(draft.kind)) · \(draft.permission.title)").btBody(11, 1.5, theme.muted)
+                if !draft.message.isEmpty { Text(draft.message).btBody(12, 1.5, theme.ink2).lineLimit(4) }
+                if !scheduled {
+                    HStack {
+                        Button("Create Schedule") { scheduled = model.saveSchedule(name: draft.name, message: draft.message, kind: draft.kind, when: draft.when, permission: draft.permission, model: draft.model, project: draft.project) }.buttonStyle(.btPrimary)
+                        Button("Dismiss") { dismissed = true }.buttonStyle(.btSecondary)
+                    }.padding(.top, 4)
+                }
+            }.padding(16).frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 10).fill(theme.surface2))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(theme.line, lineWidth: 1))
+        }
     }
 }

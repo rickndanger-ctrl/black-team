@@ -70,7 +70,7 @@ final class EngineTests: XCTestCase {
         // History is only appended to between calls, so the server's prompt cache stays valid.
         let third = try XCTUnwrap(seen[2]["messages"]?.array)
         XCTAssertEqual(Array(third.prefix(second.count)), second)
-        XCTAssertEqual(seen[0]["tools"]?.array?.count, 8)
+        XCTAssertEqual(seen[0]["tools"]?.array?.count, 9)
         XCTAssertEqual(seen[0]["stream_options"]?["include_usage"], true)
         XCTAssertEqual(seen[0]["model"], "black-team-local")
         XCTAssertEqual(seen[0]["messages"]?[0]?["role"], "system")
@@ -268,7 +268,7 @@ final class EngineTests: XCTestCase {
             Step(calls: [("remember", ["title": "Deploy", "text": "Run make ship.", "project": true])]),
             Step(calls: [("recall", ["query": "ship"])]), Step(text: "Saved."),
         ], seen: seen), vault: vault)
-        XCTAssertEqual(seen[0]["tools"]?.array?.count, 10)
+        XCTAssertEqual(seen[0]["tools"]?.array?.count, 11)
         assertMatch(seen[0]["messages"]![0]!["content"]!.string!, #"What you already know about the user:\nPrefers small diffs\."#)
         let folder = "Projects/" + (s.dir as NSString).lastPathComponent
         assertMatch(seen[1]["messages"]!.array!.last!["content"]!.string!, "Saved to memory as \\[\\[\(NSRegularExpression.escapedPattern(for: folder))/Deploy\\]\\]")
@@ -300,5 +300,25 @@ final class EngineTests: XCTestCase {
         memory.messages = [["role": "user", "content": "x"], ["role": "assistant", "content": "y"], ["role": "user", "content": .string(String(repeating: "z", count: 100))]]
         XCTAssertTrue(Engine.trim(&memory, 12000))
         XCTAssertTrue(memory.messages[0]["content"]!.string!.contains("[ ] first\n[x] second"))
+    }
+}
+
+extension EngineTests {
+    func testReadOnlyRefusesMemoryWritesEvenWhenModelCallsThem() async throws {
+        let vault = try Memory(vault: scratch + "/vault")
+        let session = try setup()
+        var thread = session.thread.value.object!
+        thread["readOnly"] = true
+        session.thread.value = .object(thread)
+        let seen = Seen()
+        try await run(session, fakeModel([
+            Step(calls: [("remember", ["title": "Forbidden", "text": "secret"]) ]),
+            Step(text: "Done.")
+        ], seen: seen), vault: vault)
+        let names = seen[0]["tools"]?.array?.compactMap { $0["function"]?["name"]?.string } ?? []
+        XCTAssertFalse(names.contains("remember"))
+        XCTAssertTrue(names.contains("recall"))
+        XCTAssertTrue((seen[1]["messages"]?.array?.last?["content"]?.string ?? "").contains("read-only"))
+        XCTAssertThrowsError(try vault.read("Forbidden"))
     }
 }

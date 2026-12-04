@@ -37,10 +37,10 @@ final class ToolsTests: XCTestCase {
 
     func testSchemas() throws {
         let all = try XCTUnwrap(Tools.SCHEMAS.array)
-        XCTAssertEqual(all.compactMap { $0["function"]?["name"]?.string }, ["read", "search", "list", "edit", "write", "run", "todo", "publish", "map"])
+        XCTAssertEqual(all.compactMap { $0["function"]?["name"]?.string }, ["read", "search", "list", "edit", "write", "run", "todo", "publish", "map", "schedule_task"])
         XCTAssertEqual(all[2], ["type": "function", "function": ["name": "list", "description": "List a folder.", "parameters": ["type": "object", "properties": ["path": ["type": "string"]], "required": []]]])
         let (dir, art) = try workspace()
-        XCTAssertEqual(try tools(dir, art).schemaList.count, 8)
+        XCTAssertEqual(try tools(dir, art).schemaList.count, 9)
     }
 
     func testToolsKeepWritesInWorkspaceRefuseCredentialsAndReportBadEdits() async throws {

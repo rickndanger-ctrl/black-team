@@ -22,6 +22,7 @@ public final class Scheduler: @unchecked Sendable {
         var requestId: String
         var threadId: String
         var started: Double
+        var rematch: Bool = false
     }
 
     private let backend: Backend
@@ -175,6 +176,29 @@ public final class Scheduler: @unchecked Sendable {
             fail(schedule, state: "skipped", "Skipped: the limit of \(limit) scheduled runs a day was reached.")
             return .ended
         }
+        if schedule.kind == "rematch" {
+            let moment = now()
+            let current = Active(scheduleId: schedule.id, requestId: UUID().uuidString, threadId: "", started: moment.timeIntervalSince1970, rematch: true)
+            lock.withLock { active = current; lastWork = moment }
+            try? store.countRun()
+            _ = try? store.change(schedule.id) { item, _ in item.lastRun = ScheduleRun(at: current.started, state: "running", note: "Started.") }
+            Task { [self] in
+                do {
+                    let report = try await backend.runOvernightRematchNow()
+                    let summary = report.promotedVersion.map { "Promoted v\($0). \(report.reason)" } ?? "Kept Champion v\(report.baselineVersion). \(report.reason)"
+                    let diff = report.playbookDiff.isEmpty ? "No playbook changes." : report.playbookDiff.joined(separator: "\n")
+                    let note = InboxItem(id: UUID().uuidString.lowercased(), scheduleId: schedule.id, scheduleName: schedule.name, threadId: nil, project: schedule.project, command: "", question: "Morning Level-Up Diff\n\(summary)\n\(diff)", digest: "", created: now().timeIntervalSince1970, expires: 0, state: "waiting", answered: nil, kind: "note")
+                    try inbox.add(note)
+                    let finished = now()
+                    _ = try? store.change(schedule.id) { item, _ in item.lastRun = ScheduleRun(at: current.started, state: report.state == "error" ? "error" : "done", note: String(summary.prefix(300)), finished: finished.timeIntervalSince1970) }
+                } catch {
+                    let finished = now()
+                    _ = try? store.change(schedule.id) { item, _ in item.lastRun = ScheduleRun(at: current.started, state: "error", note: String(messageOf(error).prefix(300)), finished: finished.timeIntervalSince1970) }
+                }
+                lock.withLock { active = nil; lastWork = now() }
+            }
+            return .started
+        }
         if let project = schedule.project, backend.projectFolder(project) == nil {
             fail(schedule, "The project for this schedule no longer exists. Edit the schedule to choose another.")
             return .ended
@@ -221,6 +245,7 @@ public final class Scheduler: @unchecked Sendable {
 
     private func watchActive() async {
         guard let current = lock.withLock({ active }) else { return }
+        if current.rematch { return }
         if let snapshot = backend.jobSnapshot(id: current.requestId) {
             if snapshot.state == "running" {
                 updateWaiting(current, snapshot)

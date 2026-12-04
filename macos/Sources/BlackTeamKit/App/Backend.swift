@@ -922,6 +922,7 @@ public final class Backend: @unchecked Sendable {
         let timer = locked { () -> Task<Void, Never>? in closing = true; setupDownloads.forEach { $0.cancel() }; return keeperTask }
         timer?.cancel()
         orgStopLoop()
+        locked { service }?.stopLocalScheduler()
         // Tickets held on an Obsidian board are given back, so another team can take them over.
         for id in orgProjectIds() where orgLoad(id)?.board?.working == true { orgBoardReleaseAll(id, why: "Black Team is closing.") }
         stopPhoneAccess()

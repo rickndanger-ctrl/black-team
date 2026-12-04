@@ -66,6 +66,7 @@ struct CampMain: View {
         case .chat: EmptyView()
         case .models: title("Models", "Connect, find, and download local models.")
         case .harnesses: title("Harnesses", "Work with your local model.")
+        case .schedules: title("Schedules", "Plan recurring work and review your inbox.")
         case .settings: title("Settings", "Configure your local workspace.")
         case .room: title("Room", "Give your team a goal. Agents plan it, do it, check it and report back.")
         case .memory: title("Memory", "The Black Team vault: what your local models remember. It never leaves this computer.")
@@ -98,6 +99,7 @@ struct CampMain: View {
                 }
             }
             LaunchBar(model: model)
+        case .schedules: SchedulesPage(model: model)
         case .settings: PluginsPage(model: model)
         case .room: RoomPage(model: model, room: model.room)
         case .memory: MemoryPage(model: model)
