@@ -313,6 +313,9 @@ public final class Engine: @unchecked Sendable {
         let vault = cloudThread || mailWatch ? nil : self.vault
         let remembers = vault != nil
         var schemas = personal ? (readOnly ? PersonalTools.readOnlySchemas : PersonalTools.schemas) : (tools.schemas.array ?? [])
+        if personal && !readOnly && HimalayaGmail.configuredAccount() == nil {
+            schemas.removeAll { $0["function"]?["name"]?.string == "gmail_send" }
+        }
         if mailWatch { schemas = schemas.filter { mailWatchTools.contains($0["function"]?["name"]?.string ?? "") } }
         if personal && unattended == nil && !readOnly, let schedule = (tools.schemas.array ?? []).first(where: { $0["function"]?["name"]?.string == "schedule_task" }) { schemas.append(schedule) }
         let changing: Set<String> = ["edit", "write", "run", "publish", "save_skill", "remember", "forget", "replace", "schedule_task"]
@@ -684,6 +687,7 @@ public final class Engine: @unchecked Sendable {
         var abilities: [String] = []
         if has("mail_list", "mail_read") { abilities.append("read and search the user's Apple Mail") }
         if has("mail_draft", "mail_send", "mail_reply") { abilities.append("draft, send and reply to email") }
+        if has("gmail_send") { abilities.append("send email from the configured Gmail account through Himalaya") }
         if has("messages_send") { abilities.append("send texts through Messages") }
         if has("calendar_agenda", "calendar_add") { abilities.append(has("calendar_add") ? "read the calendar and add events" : "read the calendar") }
         if has("reminders_list", "reminders_add") { abilities.append(has("reminders_add") ? "read and add reminders" : "read reminders") }
@@ -715,6 +719,9 @@ public final class Engine: @unchecked Sendable {
                 instructions.append("""
                 Use mail_send for a new email. To reply, locate and read the source email, then use mail_reply with its message ID and only the new reply text. Use mail_draft when the user requests a draft.
                 """)
+            }
+            if toolNames.contains("gmail_send") {
+                instructions.append("Use gmail_send when the user asks to send a new email through Gmail or Himalaya. Review the exact sender, recipients, subject, and body in the approval card.")
             }
             if toolNames.contains("messages_send") {
                 instructions.append("""

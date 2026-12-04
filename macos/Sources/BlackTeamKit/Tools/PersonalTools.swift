@@ -21,6 +21,7 @@ public struct PersonalTools: Sendable {
         schema("mail_read", "Read one Mail message in full. Prefer id from mail_list; otherwise give subject_or_query to read the newest match.", ["id": integer, "subject_or_query": string, "mailbox": string]),
         schema("mail_draft", "Create an email draft for review; never send it. to and cc take one address or several separated by commas.", ["to": string, "cc": string, "subject": string, "body": string], ["to", "subject", "body"]),
         schema("mail_send", "Send a new email after explicit user approval. to and cc take one address or several separated by commas.", ["to": string, "cc": string, "subject": string, "body": string], ["to", "subject", "body"]),
+        schema("gmail_send", "Send a new email from the connected Gmail account through Himalaya after the user approves the exact sender, recipients, subject and body. Use plain email addresses separated by commas.", ["to": string, "cc": string, "subject": string, "body": string], ["to", "subject", "body"]),
         schema("mail_reply", "Reply to a Mail message after explicit user approval. id comes from mail_list or mail_read. body is only your new text; the original is quoted for you.", ["id": integer, "body": string, "reply_all": boolean, "mailbox": string], ["id", "body"]),
         schema("messages_send", "Send one text via Apple Messages after the user approves the exact recipient and body. Enter one phone number or iMessage email address. via defaults to imessage; choose sms or rcs when explicitly requested.", [
             "to": ["type": "string", "minLength": 1, "maxLength": 254],
@@ -34,9 +35,9 @@ public struct PersonalTools: Sendable {
     ]
     public static let readOnlySchemas = schemas.filter { !isMutating($0["function"]?["name"]?.string ?? "") }
     public static func isPersonalTool(_ name: String) -> Bool { schemas.contains { $0["function"]?["name"]?.string == name } }
-    public static func isMutating(_ name: String) -> Bool { ["mail_draft", "mail_send", "mail_reply", "messages_send", "calendar_add", "reminders_add"].contains(name) }
+    public static func isMutating(_ name: String) -> Bool { ["mail_draft", "mail_send", "mail_reply", "gmail_send", "messages_send", "calendar_add", "reminders_add"].contains(name) }
     /// Tools that never run without the user saying yes to this exact action.
-    public static func requiresApproval(_ name: String) -> Bool { ["mail_send", "mail_reply", "messages_send", "calendar_add"].contains(name) }
+    public static func requiresApproval(_ name: String) -> Bool { ["mail_send", "mail_reply", "gmail_send", "messages_send", "calendar_add"].contains(name) }
 
     /// A literal expressed as quoted chunks and character constants; no user text becomes code.
     public static func appleScriptString(_ value: String) -> String {
@@ -160,6 +161,7 @@ public struct PersonalTools: Sendable {
         if readOnly && Self.isMutating(name) { return ToolResult(output: "Error: this job is read-only, so \(name) is not available.", log: nil, error: true) }
         if let refusal = ToolArguments.refusal(name, arguments, in: Self.schemas) { return ToolResult(output: refusal, log: nil, error: true) }
         if name == "messages_send" { return await Self.sendMessage(arguments, approval: approval, runner: runner) }
+        if name == "gmail_send" { return await HimalayaGmail.send(arguments, approval: approval) }
         if Self.requiresApproval(name) && approval == nil {
             return ToolResult(output: "Error: explicit user approval is required.", log: nil, error: true)
         }
