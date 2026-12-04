@@ -42,6 +42,7 @@ struct CampSidebar: View {
                 .buttonStyle(.plain).disabled(model.locked)
                 .accessibilityLabel("New conversation")
                 lists
+                HStack { BlackTeamHelpButton(model: model); Spacer(minLength: 0) }.padding(.top, 4)
                 ThemePicker(stored: $storedTheme)
                 TextWeightPicker().padding(.top, 6)
                 Text("Local Only · Private").font(BTFont.mono(8)).foregroundStyle(theme.faint).padding(.horizontal, 8).padding(.top, 14).btRule()

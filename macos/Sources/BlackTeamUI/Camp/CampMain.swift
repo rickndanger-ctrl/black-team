@@ -17,24 +17,35 @@ struct CampMain: View {
         if model.status == nil {
             BootView(model: model)
         } else {
-            PageScroll {
-                VStack(alignment: .leading, spacing: 0) {
-                    header
-                    DailyPill(text: "Local Only · Private", live: true, ink: theme.ok).padding(.bottom, 14)
-                    ClusterLockBanner(model: model)
-                    Banners(model: model, camp: true)
-                    JobNotice(model: model)
-                    if let approval = model.status?.job?.approval { DecisionCard(model: model, approval: approval) }
-                    page
+            VStack(alignment: .leading, spacing: 0) {
+                CampTopBar(model: model)
+                PageScroll {
+                    VStack(alignment: .leading, spacing: 0) {
+                        if model.campPage != .chat {
+                            HStack(alignment: .top, spacing: 12) {
+                                header
+                                Spacer(minLength: 12)
+                                BlackTeamHelpButton(model: model).padding(.top, 4)
+                            }
+                            DailyPill(text: "Local Only · Private", live: true, ink: theme.ok).padding(.bottom, 14)
+                        }
+                        ClusterLockBanner(model: model)
+                        Banners(model: model, camp: true)
+                        JobNotice(model: model)
+                        if let approval = model.status?.job?.approval { DecisionCard(model: model, approval: approval) }
+                        page
+                    }
+                    .padding(.top, model.campPage == .chat ? 20 : 0)
                 }
             }
             .sheet(isPresented: $model.showConfig) { ConfigSheet(model: model) }
+            .sheet(isPresented: $model.showHelp) { BlackTeamHelpSheet() }
         }
     }
 
     @ViewBuilder private var header: some View {
         switch model.campPage {
-        case .chat: PageMark(model: model).padding(.bottom, 20)
+        case .chat: EmptyView()
         case .models: title("Models", "Connect, find, and download local models.")
         case .harnesses: title("Harnesses", "Work with your local model.")
         case .settings: title("Settings", "Configure your local workspace.")
@@ -78,38 +89,63 @@ struct CampMain: View {
     }
 }
 
-/// The Chat / Code mark: the speech bubble and the prompt, the lit one being the current mode (`.page-mark`).
-struct PageMark: View {
+/// The clean top bar over `CampMain`: a sidebar toggle (with the app's name when the sidebar is hidden), the
+/// Chat / Code switcher centered, and a quiet help button plus the "Local" pill on the right.
+struct CampTopBar: View {
     @ObservedObject var model: AppModel
     @Environment(\.btTheme) private var theme
 
     var body: some View {
-        HStack(spacing: 6) {
-            mark(.chat, .chat, "Chat")
-            Text("/").font(BTFont.mono(34)).foregroundStyle(theme.muted)
-                .transformEffect(CGAffineTransform(a: 1, b: 0, c: -0.105, d: 1, tx: 0, ty: 0))
-                .frame(height: 34).offset(x: 3).accessibilityHidden(true)
-            mark(.terminal, .agent, "Code")
+        HStack(spacing: 12) {
+            HStack(spacing: 10) {
+                Button { model.sidebarVisible.toggle() } label: {
+                    Image(systemName: "sidebar.left").font(.system(size: 14, weight: .medium)).foregroundStyle(theme.muted)
+                        .frame(width: 28, height: 28).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Toggle sidebar")
+                .accessibilityLabel("Toggle sidebar")
+                if !model.sidebarVisible {
+                    Text("Black Team").font(BTFont.body(14, .semibold)).foregroundStyle(theme.ink)
+                }
+            }
+            Spacer(minLength: 0)
+            modeSwitch
+            Spacer(minLength: 0)
+            HStack(spacing: 12) {
+                Button { model.showHelp = true } label: {
+                    Text("? Help").font(BTFont.body(12, .medium)).foregroundStyle(theme.muted)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Help")
+                DailyPill(text: "Local", live: true, ink: theme.ok)
+            }
         }
-        .padding(.leading, -8)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Mode")
+        .padding(.horizontal, 16)
+        .frame(height: 48)
+        .background(theme.surface)
+        .overlay(alignment: .bottom) { Rectangle().fill(theme.line).frame(height: 1) }
     }
 
-    private func mark(_ icon: BTIcon, _ kind: ChatKind, _ label: String) -> some View {
-        let lit = model.currentKind == kind
-        return Button { if !lit { model.startChat(kind) } } label: {
-            IconView(icon, size: 30, stroke: 1.5)
-                .foregroundStyle(lit ? theme.accent : theme.muted)
-                .frame(width: 46, height: 46)
-                .opacity(lit ? 1 : (model.locked ? 0.25 : 0.55))
+    private var modeSwitch: some View {
+        HStack(spacing: 2) {
+            modeButton("Chat", selected: model.currentKind == .chat) { model.showCamp(.chat); model.startChat(.chat) }
+            modeButton("Code", selected: model.currentKind == .agent) { model.showCamp(.chat); model.startChat(.agent) }
+        }
+        .padding(3)
+        .background(RoundedRectangle(cornerRadius: 9).fill(theme.field))
+    }
+
+    private func modeButton(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(BTFont.body(12.5, .medium)).foregroundStyle(selected ? theme.ink : theme.muted)
+                .padding(.horizontal, 18).frame(height: 28)
+                .background(RoundedRectangle(cornerRadius: 7).fill(selected ? theme.surface : .clear))
+                .btShadow(selected ? theme.shadow : .none)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .disabled(!lit && model.locked)
-        .help(label)
-        .accessibilityLabel("Black Team \(label)")
-        .accessibilityAddTraits(lit ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -209,6 +245,96 @@ struct CardText: View {
     init(_ text: String, small: Bool = false) { self.text = text; self.small = small }
     var body: some View {
         Text(text).btBody(small ? 11 : 12.5, 1.7, theme.muted).frame(maxWidth: 560, alignment: .leading).padding(.top, 10)
+    }
+}
+
+/// The unmistakable "? Help me" button: always one click away, in the sidebar footer, every Camp header, and the Instant Cluster card.
+struct BlackTeamHelpButton: View {
+    @ObservedObject var model: AppModel
+
+    var body: some View {
+        Button { model.showHelp = true } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "questionmark.circle").font(.system(size: 12, weight: .medium))
+                Text("Help me").font(BTFont.body(12, .medium))
+            }
+        }
+        .buttonStyle(.btSecondary)
+        .accessibilityLabel("Help me: how Black Team works")
+    }
+}
+
+/// The zero-jargon guide opened by `BlackTeamHelpButton`: running local models, Instant Cluster in 3 steps, the stay-connected
+/// rule, and the Local Network quick fix, each in its own recessed well.
+struct BlackTeamHelpSheet: View {
+    @Environment(\.btTheme) private var theme
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("HOW BLACK TEAM WORKS").font(BTFont.mono(11)).tracking(1.6).foregroundStyle(theme.accent)
+                Spacer()
+                Button { dismiss() } label: {
+                    Image(systemName: "xmark").font(.system(size: 11, weight: .medium)).foregroundStyle(theme.muted)
+                        .frame(width: 26, height: 26).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close")
+            }
+            Text("Everything here stays on your own Mac.").font(BTFont.body(20, .semibold)).tracking(-0.3).foregroundStyle(theme.ink).padding(.top, 10)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    well("1", "Running Local Models") {
+                        Text("Pick any model on the Models tab, flip the server toggle ON \u{2014} or just send a message in Chat or Code and it starts automatically. Everything stays 100% on your hardware.")
+                            .btBody(12.5, 1.7, theme.muted)
+                    }
+                    well("2", "Instant Cluster in 3 Easy Steps") {
+                        VStack(alignment: .leading, spacing: 12) {
+                            stepLine("Step 1 (one-time)", "On your Host Mac, click Introduce Device to get a 6-digit code. On your Guest Mac, switch to Lend RAM (Guest), type the code, and click Introduce to Cluster.")
+                            stepLine("Step 2 (Guest)", "Pick a Safe or Optimal amount on the Lend slider and click Lock In & Lend. Zero model files are copied to your Guest Mac.")
+                            stepLine("Step 3 (Host)", "Switch to Pool Devices (Host), check your Guest Mac, and click Lock In & Cluster. Wait about 10 seconds for the model to reload across both Macs.")
+                        }
+                    }
+                    well("3", "Important Rules (Stay Connected)") {
+                        Text("Once locked in, keep the Guest Mac awake and on Wi-Fi or Ethernet until you click Uncluster & Reload. If a lid closes mid-run, your chat stays saved and Black Team gives you a 1-click reload button.")
+                            .btBody(12.5, 1.7, theme.muted)
+                    }
+                    well("4", "Quick Fixes") {
+                        Text("Not seeing the other Mac? Open System Settings \u{2192} Privacy & Security \u{2192} Local Network and turn on Black Team Agent on both Macs.")
+                            .btBody(12.5, 1.7, theme.muted)
+                    }
+                }
+                .padding(.top, 20).padding(.bottom, 4)
+            }
+        }
+        .padding(28)
+        .frame(width: 520, height: 560)
+        .background(theme.surface)
+        .overlay(RoundedRectangle(cornerRadius: Theme.radiusLg).stroke(theme.line, lineWidth: 1))
+    }
+
+    private func stepLine(_ title: String, _ body: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title).font(BTFont.body(12.5, .semibold)).foregroundStyle(theme.ink2)
+            Text(body).btBody(12, 1.6, theme.muted)
+        }
+    }
+
+    private func well<Content: View>(_ number: String, _ title: String, @ViewBuilder _ content: () -> Content) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Text(number).font(BTFont.mono(11, .semibold)).foregroundStyle(theme.onAccent)
+                .frame(width: 22, height: 22)
+                .background(Circle().fill(theme.accent))
+            VStack(alignment: .leading, spacing: 6) {
+                Text(title).font(BTFont.body(14, .semibold)).foregroundStyle(theme.ink)
+                content()
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 8).fill(theme.field))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.line, lineWidth: 1))
     }
 }
 

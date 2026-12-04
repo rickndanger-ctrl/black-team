@@ -45,7 +45,8 @@ struct DailyPill: View {
         }
         .foregroundStyle(ink ?? theme.ink2)
         .padding(.horizontal, 12).frame(height: 30)
-        .overlay(Capsule().stroke(theme.line2, lineWidth: 1))
+        .background(Capsule().fill(live ? theme.okBg : .clear))
+        .overlay(Capsule().stroke(live ? theme.okLine : theme.line, lineWidth: 1))
         .accessibilityElement(children: .combine)
         .accessibilityLabel(text)
     }
@@ -151,7 +152,6 @@ struct NavRow: View {
             .foregroundStyle(selected ? theme.ink : theme.muted)
             .padding(.horizontal, 12).frame(height: 38)
             .background(RoundedRectangle(cornerRadius: Theme.radius).fill(selected ? theme.surface2 : .clear))
-            .overlay(RoundedRectangle(cornerRadius: Theme.radius).stroke(selected ? theme.line : .clear, lineWidth: 1))
             .overlay(alignment: .leading) {
                 if selected { RoundedRectangle(cornerRadius: 1.25).fill(theme.accent).frame(width: 2.5).padding(.vertical, 9) }
             }
@@ -167,18 +167,24 @@ struct NavRow: View {
 struct WindowShell<Sidebar: View, Content: View>: View {
     let sidebar: Sidebar
     let content: Content
+    var sidebarVisible = true
     @State private var width: CGFloat = 1280
     @State private var height: CGFloat = 800
     @Environment(\.btFlatLayout) private var flat
 
-    init(@ViewBuilder sidebar: () -> Sidebar, @ViewBuilder content: () -> Content) { self.sidebar = sidebar(); self.content = content() }
+    init(sidebarVisible: Bool = true, @ViewBuilder sidebar: () -> Sidebar, @ViewBuilder content: () -> Content) {
+        self.sidebarVisible = sidebarVisible; self.sidebar = sidebar(); self.content = content()
+    }
 
     var body: some View {
         let metrics = Metrics(windowWidth: width, windowHeight: flat ? height : height)
         HStack(alignment: .top, spacing: 0) {
-            sidebar
+            if sidebarVisible {
+                sidebar.transition(.move(edge: .leading).combined(with: .opacity))
+            }
             content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
+        .animation(.easeOut(duration: 0.18), value: sidebarVisible)
         .environment(\.btMetrics, metrics)
         .background(GeometryReader { geo in Color.clear.onAppear { width = geo.size.width; height = geo.size.height }.onChange(of: geo.size) { width = $0.width; height = $0.height } })
     }

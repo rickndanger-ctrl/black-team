@@ -18,13 +18,16 @@ struct InstantClusterPanel: View {
     }
 
     var body: some View {
-        WorkCard(label: "INSTANT CLUSTER", title: "AirDrop for VRAM") {
+        WorkCard(label: "INSTANT CLUSTER", title: "How Instant Cluster works") {
             CardText("Combine the safe, unused memory on every Black Team Mac on this network into one pool, so a model too big for any one of them fits across all of them.")
             poolBar.padding(.top, 16)
             if let notice = cluster.error { BTBanner(kind: .error, message: notice) { cluster.error = nil }.padding(.top, 14) }
             if let okNotice = cluster.notice { BTBanner(kind: .ok, message: okNotice) { cluster.notice = nil }.padding(.top, 10) }
             Divider().overlay(theme.line).padding(.vertical, 18)
             roleControls
+        }
+        .overlay(alignment: .topTrailing) {
+            BlackTeamHelpButton(model: model).padding(.top, 21).padding(.trailing, 23)
         }
         .sheet(item: Binding(get: { cluster.commitmentTarget.map { IdentifiedTarget(value: $0) } }, set: { cluster.commitmentTarget = $0?.value })) { wrapped in
             ClusterCommitmentSheet(model: model, target: wrapped.value)
@@ -105,6 +108,20 @@ struct InstantClusterPanel: View {
 
     private var hostControls: some View {
         VStack(alignment: .leading, spacing: 14) {
+            Text("1. PAIR ONCE").btEyebrow(theme)
+            HStack(spacing: 10) {
+                Button("Introduce Device") { Task { await cluster.generatePairingCode() } }.buttonStyle(.btSecondary)
+                if let code = cluster.snapshot.pairingCode {
+                    Text(code).font(BTFont.mono(16, .semibold)).tracking(2).foregroundStyle(theme.accent)
+                        .padding(.horizontal, 12).frame(height: 32)
+                        .background(RoundedRectangle(cornerRadius: Theme.radius).stroke(theme.line2, lineWidth: 1))
+                }
+                Spacer()
+            }
+            if cluster.snapshot.pairingCode != nil {
+                CardText("On the Guest Mac, switch to Lend RAM (Guest), type this code, and click Introduce to Cluster.", small: true)
+            }
+            Text("2. LOCK IN").btEyebrow(theme).padding(.top, 4)
             Text("NEARBY DEVICES").btEyebrow(theme)
             if lendablePeers.isEmpty {
                 HStack(spacing: 12) {
@@ -119,12 +136,6 @@ struct InstantClusterPanel: View {
                 ForEach(lendablePeers, id: \.nodeId) { peer in peerRow(peer) }
             }
             HStack(spacing: 10) {
-                Button("Introduce Device") { Task { await cluster.generatePairingCode() } }.buttonStyle(.btSecondary)
-                if let code = cluster.snapshot.pairingCode {
-                    Text(code).font(BTFont.mono(16, .semibold)).tracking(2).foregroundStyle(theme.accent)
-                        .padding(.horizontal, 12).frame(height: 32)
-                        .background(RoundedRectangle(cornerRadius: Theme.radius).stroke(theme.line2, lineWidth: 1))
-                }
                 Spacer()
                 if cluster.snapshot.role == .host {
                     Button("Uncluster & Reload") { Task { await cluster.stopHosting() } }.buttonStyle(.btDanger)
@@ -159,8 +170,19 @@ struct InstantClusterPanel: View {
     }
 
     private var guestControls: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("LEND MEMORY").btEyebrow(theme)
+        let paired = !cluster.snapshot.trustedNodeIds.isEmpty
+        return VStack(alignment: .leading, spacing: 14) {
+            if paired {
+                HStack(spacing: 6) {
+                    Circle().fill(theme.ok).frame(width: 7, height: 7)
+                    Text("Paired with \(cluster.snapshot.trustedNodeIds.count) trusted Mac\(cluster.snapshot.trustedNodeIds.count == 1 ? "" : "s")").font(BTFont.mono(11)).foregroundStyle(theme.ok)
+                }
+                BTPlainDetails(title: "Pair another Host Mac") { pairingFields.padding(.top, 10) }
+            } else {
+                Text("1. PAIR ONCE").btEyebrow(theme)
+                pairingFields
+            }
+            Text(paired ? "LEND MEMORY" : "2. LEND MEMORY").btEyebrow(theme).padding(.top, paired ? 0 : 4)
             VStack(alignment: .leading, spacing: 8) {
                 HStack {
                     Text("Lend up to").font(BTFont.body(12.5)).foregroundStyle(theme.ink2)
@@ -168,16 +190,25 @@ struct InstantClusterPanel: View {
                     Text("\(cluster.lendGiB, specifier: "%.1f") GB").font(BTFont.mono(13, .semibold)).foregroundStyle(theme.ink)
                 }
                 Slider(value: $cluster.lendGiB, in: 0.5...max(1.0, cluster.localSafeGiB), step: 0.5)
+                zoneTicks
+                zoneBadge.padding(.top, 2)
                 Text(String(format: "%.1f GB strictly reserved for macOS.", Double(cluster.localLimits.reserveBytes) / 1_073_741_824.0)).font(BTFont.mono(10.5)).foregroundStyle(theme.muted)
-            }
-            if !cluster.snapshot.trustedNodeIds.isEmpty {
-                HStack(spacing: 6) {
-                    Circle().fill(theme.ok).frame(width: 7, height: 7)
-                    Text("Paired with \(cluster.snapshot.trustedNodeIds.count) trusted Mac\(cluster.snapshot.trustedNodeIds.count == 1 ? "" : "s")").font(BTFont.mono(11)).foregroundStyle(theme.ok)
-                }
             }
             Toggle("Auto-Recluster on Home Network", isOn: $cluster.autoReclusterToggle).toggleStyle(.switch)
             Toggle("Keep Mac awake while lending", isOn: $cluster.keepAwakeToggle).toggleStyle(.switch)
+            HStack(spacing: 10) {
+                Spacer()
+                if cluster.snapshot.role == .guest {
+                    Button("Stop Lending & Reclaim RAM") { Task { await cluster.stopLending() } }.buttonStyle(.btDanger)
+                } else {
+                    Button("Lock In & Lend") { cluster.beginGuestCommitment() }.buttonStyle(.btPrimary).disabled(cluster.lendGiB <= 0)
+                }
+            }
+        }
+    }
+
+    private var pairingFields: some View {
+        VStack(alignment: .leading, spacing: 8) {
             if let beacon = pairingBeacon {
                 CardText("Found \(beacon.name) ready to pair \u{2014} enter its 6-digit code", small: true)
             }
@@ -186,12 +217,68 @@ struct InstantClusterPanel: View {
                 Button("Introduce to Cluster") { Task { await cluster.introduceToCluster() } }.buttonStyle(.btSecondary)
                     .disabled(cluster.pairingEntry.count != 6 || cluster.busy)
                 Spacer()
-                if cluster.snapshot.role == .guest {
-                    Button("Stop Lending & Reclaim RAM") { Task { await cluster.stopLending() } }.buttonStyle(.btDanger)
-                } else {
-                    Button("Lock In & Lend") { cluster.beginGuestCommitment() }.buttonStyle(.btPrimary).disabled(cluster.lendGiB <= 0)
-                }
             }
+        }
+    }
+
+    // MARK: Lend zone
+
+    private enum LendZone {
+        case safe, optimal, pushing
+
+        var badgeText: String {
+            switch self {
+            case .safe: return "Safe & Smooth"
+            case .optimal: return "Optimal Sweet Spot"
+            case .pushing: return "Pushing It \u{2014} Faster, Might Slow Apps"
+            }
+        }
+
+        var hint: String {
+            switch self {
+            case .safe: return "Plenty of breathing room. Your Mac stays completely smooth."
+            case .optimal: return "Best balance of model speed and everyday stability."
+            case .pushing: return "Gives the Host more memory, but close heavy browser tabs or apps may stutter."
+            }
+        }
+    }
+
+    /// How far up the safe-lend range the slider currently sits, 0 to 1.
+    private var lendFraction: Double { cluster.localSafeGiB > 0 ? min(1, cluster.lendGiB / cluster.localSafeGiB) : 0 }
+
+    private var lendZone: LendZone {
+        if lendFraction <= 0.45 { return .safe }
+        if lendFraction <= 0.75 { return .optimal }
+        return .pushing
+    }
+
+    private func zoneColors(_ zone: LendZone) -> (ink: Color, bg: Color, line: Color) {
+        switch zone {
+        case .safe: return (theme.ok, theme.okBg, theme.okLine)
+        case .optimal: return (theme.accent2, theme.accent2.opacity(0.14), theme.accent2.opacity(0.4))
+        case .pushing: return (theme.warn, theme.warnBg, theme.warnLine)
+        }
+    }
+
+    private var zoneBadge: some View {
+        let colors = zoneColors(lendZone)
+        return HStack(alignment: .top, spacing: 10) {
+            Text(lendZone.badgeText).font(BTFont.mono(10)).tracking(0.4).lineLimit(1).fixedSize()
+                .foregroundStyle(colors.ink)
+                .padding(.horizontal, 10).frame(height: 22)
+                .background(Capsule().fill(colors.bg))
+                .overlay(Capsule().stroke(colors.line, lineWidth: 1))
+            Text(lendZone.hint).btBody(11.5, 1.5, theme.muted)
+        }
+    }
+
+    private var zoneTicks: some View {
+        HStack {
+            Text("SAFE").font(BTFont.mono(9)).tracking(0.6).foregroundStyle(theme.faint)
+            Spacer()
+            Text("OPTIMAL").font(BTFont.mono(9)).tracking(0.6).foregroundStyle(theme.faint)
+            Spacer()
+            Text("PUSHING IT").font(BTFont.mono(9)).tracking(0.6).foregroundStyle(theme.faint)
         }
     }
 }
@@ -231,7 +318,7 @@ struct ClusterCommitmentSheet: View {
             Text(target == .host ? "Clustering reloads your model." : "Lending RAM reloads the model on the host.")
                 .font(BTFont.body(22, .semibold)).tracking(-0.3).foregroundStyle(theme.ink).padding(.top, 10)
             VStack(alignment: .leading, spacing: 14) {
-                point("1", "~10-Second Reload", "llama.cpp locks tensor splits at model-load time. Joining or leaving reloads the active model.")
+                point("1", "~10-Second Reload", "Joining or leaving the cluster reloads the model you're running on every Mac in it. It takes about 10 seconds.")
                 point("2", "Stay Connected Until You Uncluster", "Closing the lid, sleeping, or leaving Wi-Fi mid-session drops the peer and pauses inference until reload.")
                 point("3", "Zero Guest Disk Writes & Hard OS Reserve", "Zero model files are copied to guest storage. macOS reserve RAM stays protected.")
                 if hasWifiPeer { point("4", "Wi-Fi Is Slower", "A selected device is on Wi-Fi, which is slower than a wired Ethernet or Thunderbolt connection.") }

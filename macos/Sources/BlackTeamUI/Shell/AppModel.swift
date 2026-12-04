@@ -100,6 +100,8 @@ public final class AppModel: ObservableObject {
     @Published var commandPage: CommandPage = .overview
     @Published var campPage: CampPage = .chat
     @Published var showConfig = false
+    @Published var showHelp = false
+    @Published var sidebarVisible = true
     @Published var selectedHarness = "chat"
     @Published var events: [ActivityEvent] = []
     @Published var log: [String] = []

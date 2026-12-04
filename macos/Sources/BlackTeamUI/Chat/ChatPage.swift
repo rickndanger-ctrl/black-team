@@ -8,123 +8,12 @@ struct ChatPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ChatControls(model: model, drafts: model.drafts)
             ChatNotices(model: model)
             PrivacyNotices(model: model)
             ConversationLog(model: model)
             ChatFooter(model: model, drafts: model.drafts)
         }
         .id(model.chatKey)
-    }
-}
-
-/// The model menu, the response depth menu, the speed meter and the project chip (`.chat-controls`).
-struct ChatControls: View {
-    @ObservedObject var model: AppModel
-    @ObservedObject var drafts: DraftStore
-    @Environment(\.btTheme) private var theme
-
-    var body: some View {
-        let locked = model.sending || model.activeJob || model.pending != nil
-        let models = (model.status?.models ?? []).filter { !$0.isCloud }
-        // Saved models first, then the subscription agents found on this Mac (`agent:<engine>`), chosen as the next message's agent.
-        let options = models.map { ($0.key, label($0)) }
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                if options.count > 1 {
-                    BTSelect(options: options,
-                             selection: Binding(get: { models.first(where: \.active)?.key ?? "" }, set: { key in
-                                 model.chooseAgent(nil)
-                                 Task { await model.switchModel(key) }
-                             }),
-                             placeholder: model.modelName, browser: true)
-                        .disabled(locked || model.busy)
-                        .accessibilityLabel("Model")
-                } else {
-                    BTSelect(options: [("", models.first.map(label) ?? model.modelName)], selection: .constant(""), placeholder: model.modelName, browser: true)
-                        .accessibilityLabel("Model")
-                }
-                BTSelect(options: AppModel.paceWords.map { ($0.id, $0.id) },
-                         selection: Binding(get: { drafts.draft(model.draftKey).mode }, set: { drafts.set(model.draftKey, mode: $0) }), browser: true)
-                    .disabled(locked).accessibilityLabel("Response depth")
-                if let project = model.activeProject {
-                    HStack(spacing: 7) {
-                        IconView(.folder, size: 13).foregroundStyle(theme.accent)
-                        Text(project.name).font(BTFont.body(12)).foregroundStyle(theme.ink)
-                        if model.threadId == nil {
-                            Button { model.leaveProject() } label: {
-                                Text("\u{00D7}").font(BTFont.body(14)).foregroundStyle(theme.muted).frame(width: 18, height: 18)
-                            }
-                            .buttonStyle(.plain).help("Leave project").accessibilityLabel("Leave project")
-                        }
-                    }
-                    .padding(.leading, 12).padding(.trailing, 10).frame(height: 34)
-                    .overlay(RoundedRectangle(cornerRadius: Theme.radius).inset(by: 0.5).stroke(theme.line2, lineWidth: 1))
-                }
-                Text("Local Only · Private").font(BTFont.mono(9)).foregroundStyle(theme.faint)
-                Spacer(minLength: 0)
-                if let usage = model.usage { UsageLine(usage: usage) } else if let meter = model.meter { SpeedMeterView(meter: meter) }
-            }
-            if let agent = model.activeAgent {
-                Text(permissionHint(agent, model.agentPermission)).btBody(11, 1.5, theme.muted)
-                if let status = model.agentUpdates[agent], status.updateAvailable, let installed = status.installed, let latest = status.latest {
-                    AgentUpdateLine(model: model, agent: agent, installed: installed, latest: latest)
-                }
-            }
-        }
-        .padding(.vertical, 15)
-        .overlay(alignment: .top) { Rectangle().fill(theme.line).frame(height: 1) }
-        .overlay(alignment: .bottom) { Rectangle().fill(theme.line).frame(height: 1) }
-        .padding(.bottom, 14)
-    }
-
-    private func label(_ item: SavedModelSummary) -> String {
-        if item.isCloud { return "\(item.name) \u{00B7} Cloud" }
-        return Fmt.modelSize(item).map { "\(item.name) \u{00B7} \($0)" } ?? item.name
-    }
-
-    private func permissionLabel(_ permission: AgentPermission) -> String {
-        switch permission {
-        case .ask: return "Ask"
-        case .edit: return "Edit"
-        case .auto: return "Auto"
-        }
-    }
-
-    /// The line under the selects: what the chosen tool may do at this level.
-    private func permissionHint(_ agent: AgentService, _ permission: AgentPermission) -> String {
-        switch (agent, permission) {
-        case (.claudeCode, .ask): return "Claude Code asks before it changes or runs anything. You approve each step."
-        case (.claudeCode, .edit): return "Claude Code can read and edit files in this project and run simple file commands. Other commands are refused."
-        case (.claudeCode, .auto): return "Claude Code works on its own judgement inside this project. Roll back is still available."
-        case (.codex, .ask): return "Codex can only read here. It cannot ask for approval; switch to Edit or Auto to let it make changes."
-        case (.codex, .edit): return "Codex can read, edit and run commands inside its sandbox."
-        case (.codex, .auto): return "Codex works on its own inside its sandbox, with its automatic review. Roll back is still available."
-        }
-    }
-}
-
-/// "Codex 0.163.0 is available (you have 0.162.1)." with a quiet button that opens the update in Terminal.
-private struct AgentUpdateLine: View {
-    let model: AppModel
-    let agent: AgentService
-    let installed: String
-    let latest: String
-    @Environment(\.btTheme) private var theme
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Text("\(agent.displayName) \(latest) is available (you have \(installed)).").btBody(11, 1.5, theme.muted)
-            Button("Update") { update() }
-                .buttonStyle(.btQuiet)
-                .accessibilityLabel("Update \(agent.displayName)")
-        }
-    }
-
-    private func update() {
-        Task {
-            do { try await model.openAgentUpdate(agent) } catch { model.error = plainMessage(error) }
-        }
     }
 }
 
@@ -315,35 +204,142 @@ struct ComposerBar: View {
         let hasImages = kind == .chat && !model.draftImages.isEmpty
         let canSend = available && !model.preparing && !(hasImages && model.visionNoticeShown)
             && (model.pending != nil || hasImages || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-        HStack(alignment: .bottom, spacing: 10) {
-            // Images are Chat only: in Code the button is absent, not disabled.
-            if kind == .chat { filesButton }
+        VStack(alignment: .leading, spacing: 10) {
             composerField(key: key, kind: kind)
                 .frame(height: 64)
                 .accessibilityLabel(kind == .agent ? "Describe a task for Code" : model.cloudSelected ? "Message your cloud model" : "Message your local model")
-            if activeJob && model.pending == nil {
-                Button(model.status?.job?.kind == "memory" ? "Stop upkeep" : "Stop") { model.cancel() }
-                    .buttonStyle(.btSecondary).disabled(model.sending)
-            } else {
-                Button(action: submit) {
-                    Text(model.sending ? "Sending\u{2026}" : model.pending != nil ? "Retry message" : kind == .agent ? "Run \u{2191}" : "Send \u{2191}")
-                }
-                .buttonStyle(.btPrimary).disabled(!canSend)
+            HStack(alignment: .center, spacing: 10) {
+                // Images are Chat only: in Code the button is absent, not disabled.
+                if kind == .chat { filesButton }
+                if let project = model.activeProject { projectChip(project) }
+                if let usage = model.usage { UsageLine(usage: usage) } else if let meter = model.meter { SpeedMeterView(meter: meter) }
+                Spacer(minLength: 8)
+                modelMenu
+                thinkingMenu
+                permissionMenu
+                sendButton(kind: kind, activeJob: activeJob, canSend: canSend)
             }
         }
         .padding(13)
         .background(RoundedRectangle(cornerRadius: Theme.radiusLg, style: .continuous).fill(theme.surface))
-        .overlay(RoundedRectangle(cornerRadius: Theme.radiusLg, style: .continuous).inset(by: 0.5).stroke(theme.line2, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: Theme.radiusLg, style: .continuous).inset(by: 0.5).stroke(theme.line, lineWidth: 1))
         .btShadow(theme.shadow)
         .modifier(DropTarget(enabled: !flatLayout, dropping: $dropping, perform: drop))
         .overlay { if dropping { RoundedRectangle(cornerRadius: Theme.radiusLg, style: .continuous).stroke(theme.accent, lineWidth: 2) } }
     }
 
     private var filesButton: some View {
-        Button { model.chooseImages() } label: { Text(model.preparing ? "Preparing\u{2026}" : "+ Files") }
-            .buttonStyle(.btSecondary)
-            .disabled(!model.setupComplete || model.preparing || model.sending || model.pending != nil || model.activeJob || model.draftImages.count >= ImageRules.maxImages)
-            .accessibilityLabel("Add image files")
+        Button { model.chooseImages() } label: {
+            Image(systemName: "plus").font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.muted)
+                .frame(width: 28, height: 28).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(!model.setupComplete || model.preparing || model.sending || model.pending != nil || model.activeJob || model.draftImages.count >= ImageRules.maxImages)
+        .help(model.preparing ? "Preparing\u{2026}" : "Add image files")
+        .accessibilityLabel("Add image files")
+    }
+
+    private func projectChip(_ project: ProjectSummary) -> some View {
+        HStack(spacing: 7) {
+            IconView(.folder, size: 13).foregroundStyle(theme.accent)
+            Text(project.name).font(BTFont.body(12)).foregroundStyle(theme.ink)
+            if model.threadId == nil {
+                Button { model.leaveProject() } label: {
+                    Text("\u{00D7}").font(BTFont.body(14)).foregroundStyle(theme.muted).frame(width: 18, height: 18)
+                }
+                .buttonStyle(.plain).help("Leave project").accessibilityLabel("Leave project")
+            }
+        }
+        .padding(.leading, 10).padding(.trailing, 8).frame(height: 28)
+        .background(RoundedRectangle(cornerRadius: 8).fill(theme.surface2))
+    }
+
+    /// "Ornith 1.5 9B ▾": switches between any non-cloud model in `model.status?.models`.
+    private var modelMenu: some View {
+        let models = (model.status?.models ?? []).filter { !$0.isCloud }
+        let active = models.first(where: \.active)
+        return Menu {
+            ForEach(models, id: \.key) { item in
+                Button(label(item)) { model.chooseAgent(nil); Task { await model.switchModel(item.key) } }
+            }
+        } label: {
+            pill(active.map(label) ?? model.modelName)
+        }
+        .menuStyle(.borderlessButton).fixedSize()
+        .disabled(model.locked || model.busy || models.count <= 1)
+        .accessibilityLabel("Model")
+    }
+
+    /// "Fast ▾" / "Balanced ▾" / "Deep ▾": the current depth from `AppModel.paceWords`.
+    private var thinkingMenu: some View {
+        let current = drafts.draft(model.draftKey).mode
+        return Menu {
+            ForEach(AppModel.paceWords, id: \.id) { item in
+                Button(item.title) { drafts.set(model.draftKey, mode: item.id) }
+            }
+        } label: {
+            pill(AppModel.paceWords.first(where: { $0.id == current })?.title ?? current.capitalized)
+        }
+        .menuStyle(.borderlessButton).fixedSize()
+        .disabled(model.locked)
+        .accessibilityLabel("Response depth")
+    }
+
+    /// "Ask ▾" / "Edit ▾" / "Auto ▾", bound to `model.agentPermission` via `model.setAgentPermission(...)`.
+    private var permissionMenu: some View {
+        Menu {
+            Button("Ask") { model.setAgentPermission(.ask) }
+            Button("Edit") { model.setAgentPermission(.edit) }
+            Button("Auto") { model.setAgentPermission(.auto) }
+        } label: {
+            pill(permissionLabel(model.agentPermission))
+        }
+        .menuStyle(.borderlessButton).fixedSize()
+        .accessibilityLabel("Permissions")
+    }
+
+    private func permissionLabel(_ permission: AgentPermission) -> String {
+        switch permission {
+        case .ask: return "Ask"
+        case .edit: return "Edit"
+        case .auto: return "Auto"
+        }
+    }
+
+    private func pill(_ title: String) -> some View {
+        HStack(spacing: 4) {
+            Text(title).font(BTFont.body(12, .medium)).lineLimit(1)
+            Image(systemName: "chevron.down").font(.system(size: 8, weight: .semibold))
+        }
+        .foregroundStyle(theme.ink2)
+        .padding(.horizontal, 11).frame(height: 28)
+        .background(RoundedRectangle(cornerRadius: 8).fill(theme.surface2))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.line, lineWidth: 1))
+    }
+
+    private func label(_ item: SavedModelSummary) -> String {
+        if item.isCloud { return "\(item.name) \u{00B7} Cloud" }
+        return Fmt.modelSize(item).map { "\(item.name) \u{00B7} \($0)" } ?? item.name
+    }
+
+    @ViewBuilder private func sendButton(kind: ChatKind, activeJob: Bool, canSend: Bool) -> some View {
+        if activeJob && model.pending == nil {
+            Button { model.cancel() } label: {
+                Image(systemName: "stop.fill").font(.system(size: 12)).foregroundStyle(theme.onAccent)
+                    .frame(width: 32, height: 32)
+                    .background(Circle().fill(theme.accent))
+            }
+            .buttonStyle(.plain).disabled(model.sending)
+            .accessibilityLabel(model.status?.job?.kind == "memory" ? "Stop upkeep" : "Stop")
+        } else {
+            Button(action: submit) {
+                Image(systemName: model.sending ? "ellipsis" : "arrow.up").font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.btnPrimaryInk)
+                    .frame(width: 32, height: 32)
+                    .background(Circle().fill(canSend ? theme.btnPrimaryBg : theme.btnPrimaryBg.opacity(0.45)))
+            }
+            .buttonStyle(.plain).disabled(!canSend)
+            .accessibilityLabel(model.sending ? "Sending" : model.pending != nil ? "Retry message" : kind == .agent ? "Run" : "Send")
+        }
     }
 
     /// Image files dropped on the composer are prepared like chosen ones.

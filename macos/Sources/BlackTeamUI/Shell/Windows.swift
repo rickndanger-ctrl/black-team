@@ -45,14 +45,14 @@ public struct CampRoot: View {
 struct CommandShell: View {
     @ObservedObject var model: AppModel
     var body: some View {
-        WindowShell(sidebar: { CampSidebar(model: model) }, content: { CampMain(model: model) })
+        WindowShell(sidebarVisible: model.sidebarVisible, sidebar: { CampSidebar(model: model) }, content: { CampMain(model: model) })
     }
 }
 
 struct CampShell: View {
     @ObservedObject var model: AppModel
     var body: some View {
-        WindowShell(sidebar: { CampSidebar(model: model) }, content: { CampMain(model: model) })
+        WindowShell(sidebarVisible: model.sidebarVisible, sidebar: { CampSidebar(model: model) }, content: { CampMain(model: model) })
     }
 }
 

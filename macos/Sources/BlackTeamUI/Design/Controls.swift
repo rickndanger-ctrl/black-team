@@ -38,12 +38,12 @@ struct BTButtonStyle: ButtonStyle {
                         .padding(.horizontal, 16)
                         .frame(height: controlHeight)
                         .foregroundStyle(ink)
-                        .background(RoundedRectangle(cornerRadius: Theme.radius).fill(fill))
+                        .background(RoundedRectangle(cornerRadius: radius).fill(fill))
                         .overlay(alignment: .top) {
                             LinearGradient(colors: [.clear, theme.edge, .clear], startPoint: .leading, endPoint: .trailing)
-                                .frame(height: 1).padding(.horizontal, Theme.radius)
+                                .frame(height: 1).padding(.horizontal, radius)
                         }
-                        .overlay(RoundedRectangle(cornerRadius: Theme.radius).stroke(border, lineWidth: 1))
+                        .overlay(RoundedRectangle(cornerRadius: radius).stroke(border, lineWidth: 1))
                         .btShadow(kind == .primary ? theme.shadow : .none)
                 }
             }
@@ -60,6 +60,12 @@ struct BTButtonStyle: ButtonStyle {
             .animation(.easeOut(duration: 0.15), value: hover)
         }
 
+        private var radius: CGFloat {
+            switch kind {
+            case .secondary: return 8
+            default: return Theme.radius
+            }
+        }
         private var ink: Color {
             switch kind {
             case .primary: return theme.btnPrimaryInk
@@ -78,7 +84,7 @@ struct BTButtonStyle: ButtonStyle {
             switch kind {
             case .primary: return theme.btnPrimaryLine
             case .danger: return theme.badLine
-            default: return hover ? theme.muted : theme.line2
+            default: return theme.line
             }
         }
     }

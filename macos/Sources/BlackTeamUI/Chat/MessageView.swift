@@ -25,73 +25,74 @@ struct MessageView: View, Equatable {
     @State private var hover = false
 
     var body: some View {
-        PercentIndent(fraction: message.isUser ? 0.10 : 0) { card }
+        if message.isUser {
+            HStack(alignment: .top, spacing: 0) {
+                Spacer(minLength: 80)
+                userBubble
+            }
+        } else {
+            modelBlock
+        }
     }
 
-    private var card: some View {
+    /// Right-aligned, shrink-wrapped to its text, up to 540 points wide — no "YOU" header, no border.
+    private var userBubble: some View {
         VStack(alignment: .leading, spacing: 0) {
-            heading
+            Text(message.content.isEmpty ? (message.state == "writing" ? "\u{2026}" : "No response text.") : message.content)
+                .btBody(13, 1.8, theme.ink).textSelection(.enabled)
+            if !message.images.isEmpty {
+                ImagePreviews(items: message.images.map { PreviewItem(id: $0.id, name: $0.name, image: model.sentImage(threadId: threadId, $0)) })
+                    .padding(.top, 10)
+            }
+            if cloud {
+                Text("Memory is not used in cloud conversations.")
+                    .font(BTFont.mono(10)).tracking(0.4).foregroundStyle(theme.faint).padding(.top, 10)
+            }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 11)
+        .frame(maxWidth: 540, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(theme.surface2))
+        .accessibilityElement(children: .contain)
+    }
+
+    /// Open text directly on the canvas — no bubble, no border, no shadow, no sender header.
+    private var modelBlock: some View {
+        VStack(alignment: .leading, spacing: 0) {
             if !message.thinking.isEmpty {
                 BTPlainDetails(title: "Reasoning") {
                     Text(message.thinking).btBody(12, 1.8, theme.muted).padding(.top, 10)
                 }
                 .padding(.bottom, 14)
             }
-            bodyText
-            if message.isUser, !message.images.isEmpty {
-                ImagePreviews(items: message.images.map { PreviewItem(id: $0.id, name: $0.name, image: model.sentImage(threadId: threadId, $0)) })
+            if message.state == "writing", let liveLabel {
+                HStack(spacing: 8) {
+                    Circle().fill(theme.muted).frame(width: 6, height: 6)
+                    Text(liveLabel).font(BTFont.mono(10)).foregroundStyle(theme.muted)
+                }
+                .padding(.bottom, 8)
             }
-            if cloud, message.isUser {
-                Text("Memory is not used in cloud conversations.")
-                    .font(BTFont.mono(10)).tracking(0.4).foregroundStyle(theme.faint).padding(.top, 10)
-            } else if !message.recalled.isEmpty {
+            if !message.content.isEmpty {
+                MarkdownView(message.content)
+            } else {
+                Text(message.state == "writing" ? "\u{2026}" : "No response text.")
+                    .btBody(13, 1.8, theme.ink).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if !message.recalled.isEmpty {
                 Text("Memory used: \(unique(message.recalled.map(\.title)).joined(separator: ", "))")
                     .font(BTFont.mono(10)).tracking(0.4).foregroundStyle(theme.faint).padding(.top, 10)
                     .help(message.recalled.map { "\($0.title): \($0.text)" }.joined(separator: "\n"))
             }
-            if !message.isUser, let context = message.context { ContextNote(info: context) }
+            if let context = message.context { ContextNote(info: context) }
             if !message.changes.isEmpty { ChangesView(changes: message.changes, busy: busy) { model.undo($0) }.padding(.top, 14) }
             if !message.events.isEmpty { WorkLogView(events: message.events).padding(.top, 14) }
             ForEach(message.artifacts) { file in FileCard(file: file, model: model).padding(.top, 14) }
             footer
         }
-        .padding(.horizontal, 23).padding(.vertical, 21)
+        .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: Theme.radiusLg, style: .continuous).fill(message.isUser ? theme.surface2 : theme.surface))
-        .overlay(RoundedRectangle(cornerRadius: Theme.radiusLg, style: .continuous).inset(by: 0.5).stroke(message.isUser ? theme.line2 : theme.line, lineWidth: 1))
-        .btShadow(message.isUser ? .none : theme.shadow)
         .onHover { hover = $0 }
         .accessibilityElement(children: .contain)
-    }
-
-    private var heading: some View {
-        Group {
-            if message.isUser {
-                Text("YOU").font(BTFont.mono(10)).tracking(0.6).foregroundStyle(theme.ink2).frame(height: 18, alignment: .leading).padding(.bottom, 10)
-            } else {
-                HStack(spacing: 12) {
-                    AgentAvatar(state: glowing ? .working : .idle, diameter: 30)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("BLACK TEAM / \((message.model.isEmpty ? fallbackModel : message.model).uppercased())")
-                            .font(BTFont.mono(10)).tracking(0.6).foregroundStyle(theme.ink2).lineLimit(1).frame(height: 15, alignment: .leading)
-                        if let liveLabel { Text(liveLabel).font(BTFont.mono(10)).foregroundStyle(theme.muted).frame(height: 14.5, alignment: .leading) }
-                    }
-                    Spacer(minLength: 0)
-                }
-                .frame(minHeight: 36)
-                .padding(.bottom, 12)
-            }
-        }
-    }
-
-    @ViewBuilder private var bodyText: some View {
-        if !message.isUser, !message.content.isEmpty {
-            MarkdownView(message.content)
-        } else {
-            Text(message.content.isEmpty ? (message.state == "writing" ? "\u{2026}" : "No response text.") : message.content)
-                .btBody(13, 1.8, theme.ink).textSelection(.enabled)
-                .frame(maxWidth: .infinity, alignment: .leading)
-        }
     }
 
     @ViewBuilder private var footer: some View {
@@ -129,21 +130,6 @@ struct MessageView: View, Equatable {
     private func unique(_ items: [String]) -> [String] {
         var seen = Set<String>()
         return items.filter { seen.insert($0).inserted }
-    }
-}
-
-/// `margin-left: 10%`: the child is placed that fraction of the available width in from the left.
-struct PercentIndent: Layout {
-    var fraction: CGFloat
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let width = proposal.width ?? 600
-        let inner = subviews[0].sizeThatFits(ProposedViewSize(width: width * (1 - fraction), height: nil))
-        return CGSize(width: width, height: inner.height)
-    }
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let indent = bounds.width * fraction
-        subviews[0].place(at: CGPoint(x: bounds.minX + indent, y: bounds.minY), anchor: .topLeading,
-                          proposal: ProposedViewSize(width: bounds.width - indent, height: bounds.height))
     }
 }
 
