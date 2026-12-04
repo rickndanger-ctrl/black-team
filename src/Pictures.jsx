@@ -1,14 +1,17 @@
 import React, {useRef, useState} from 'react';
+import Icon from './Icons.jsx';
 import {native} from './desktop.mjs';
 
 export const MAX_PICTURES = 4;
 
 // The attach button. The chooser is the system file dialog; paste is handled by the composer.
-export function PictureButton({busy, disabled, onFiles}) {
+export function PictureButton({busy, compact = false, disabled, onFiles}) {
   const input = useRef(null);
   return <>
     <input ref={input} type="file" accept="image/*" multiple hidden aria-hidden="true" tabIndex={-1} onChange={event => {const files = [...event.target.files]; event.target.value = ''; if (files.length) onFiles(files);}}/>
-    <button type="button" className="secondary picture-button" title="Choose up to 4 images to send with your message" aria-label="Attach pictures" disabled={disabled || busy} onClick={() => input.current?.click()}>{busy ? 'Preparing…' : '+ Files'}</button>
+    <button type="button" className="secondary picture-button" title="Choose up to 4 images to send with your message" aria-label={busy ? 'Preparing pictures' : 'Attach pictures'} disabled={disabled || busy} onClick={() => input.current?.click()}>
+      {compact ? busy ? <span aria-hidden="true">…</span> : <Icon name="folder" size={15}/> : busy ? 'Preparing…' : '+ Files'}
+    </button>
   </>;
 }
 
