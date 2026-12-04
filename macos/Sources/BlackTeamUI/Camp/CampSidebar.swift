@@ -26,15 +26,16 @@ struct CampSidebar: View {
                 BrandWordmark().padding(.bottom, 14)
                 Text("WORKSPACE").font(BTFont.mono(9)).tracking(1.44).foregroundStyle(theme.faint).frame(height: 13.5).padding(.horizontal, 12)
                 VStack(spacing: 2) {
-                    NavRow(title: "Chat", selected: model.campPage == .chat) { model.showCamp(.chat) }
-                    NavRow(title: "Models", selected: model.campPage == .models) { model.showCamp(.models) }
-                    NavRow(title: "Harnesses", selected: model.campPage == .harnesses) { model.showCamp(.harnesses) }
-                    NavRow(title: "Settings", selected: model.campPage == .settings) { model.showCamp(.settings) }
+                    NavRow(title: "Chat", icon: .chat, selected: model.campPage == .chat) { model.showCamp(.chat) }
+                    NavRow(title: "Models", icon: .chip, selected: model.campPage == .models) { model.showCamp(.models) }
+                    NavRow(title: "Harnesses", icon: .terminal, selected: model.campPage == .harnesses) { model.showCamp(.harnesses) }
+                    NavRow(title: "Settings", symbol: "gearshape", selected: model.campPage == .settings) { model.showCamp(.settings) }
                 }
                 Button { model.newConversation() } label: {
                     HStack(spacing: 8) { Text("\u{FF0B} New conversation").font(BTFont.body(12, .medium)); Spacer(minLength: 0) }
                         .foregroundStyle(theme.ink)
                         .padding(.horizontal, 16).frame(height: 36)
+                        .background(RoundedRectangle(cornerRadius: Theme.radius).fill(theme.surface2))
                         .overlay(RoundedRectangle(cornerRadius: Theme.radius).inset(by: 0.5).stroke(theme.line2, lineWidth: 1))
                         .contentShape(Rectangle())
                 }

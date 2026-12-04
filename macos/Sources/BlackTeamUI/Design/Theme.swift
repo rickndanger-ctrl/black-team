@@ -93,43 +93,44 @@ struct Theme {
     /// Matte stealth black: flat opaque surfaces, zero glow, zero haze. A single restrained bone accent and a
     /// quiet 6pt green dot for "running / local" are the only colour accents in the whole app.
     static let covert: Theme = {
-        let accent = Color(css: "#D4CEC3")
+        let accent = Color(css: "#C9A072")
         return Theme(
             id: .covert, isDark: true,
-            bg: Color(css: "#0E0F11"), sidebar: Color(css: "#131518"), surface: Color(css: "#191C20"),
-            surface2: Color(css: "#1E2126"), field: Color(css: "#15171B"), edge: Color(css: "#ffffff14"),
-            ink: Color(css: "#ECEEEF"), ink2: Color(css: "#C7CBCF"), muted: Color(css: "#8B929B"), faint: Color(css: "#5F666D"),
-            line: Color(css: "#ffffff14"), line2: Color(css: "#ffffff1f"),
-            accent: accent, accent2: Color(css: "#E3DED4"), onAccent: Color(css: "#0E0F11"), ring: Color(css: "#D4CEC328"),
-            btnPrimaryBg: accent, btnPrimaryInk: Color(css: "#0E0F11"), btnPrimaryLine: accent, btnPrimaryHover: Color(css: "#E3DED4"),
+            bg: Color(css: "#0A0B0D"), sidebar: Color(css: "#111317"), surface: Color(css: "#171A21"),
+            surface2: Color(css: "#20242E"), field: Color(css: "#0D0F13"), edge: Color(css: "#ffffff24"),
+            ink: Color(css: "#F5F6F8"), ink2: Color(css: "#D0D5DC"), muted: Color(css: "#939CA8"), faint: Color(css: "#6E7784"),
+            line: Color(css: "#ffffff18"), line2: Color(css: "#ffffff28"),
+            accent: accent, accent2: Color(css: "#DDB78B"), onAccent: Color(css: "#110E0B"), ring: Color(css: "#C9A07228"),
+            btnPrimaryBg: accent, btnPrimaryInk: Color(css: "#110E0B"), btnPrimaryLine: Color(css: "#DDB78B"), btnPrimaryHover: Color(css: "#DDB78B"),
             ok: Color(css: "#4C9A6B"), okBg: Color(css: "#15201A"), okLine: Color(css: "#2A3E31"),
             warn: Color(css: "#C9B27F"), warnBg: Color(css: "#201C14"), warnLine: Color(css: "#463B26"),
             bad: Color(css: "#C47A7A"), badBg: Color(css: "#201617"), badLine: Color(css: "#483034"),
-            shadow: .none, shadowLg: .none,
-            brandBg: Color(css: "#0E0F11"), brandCaption: Color(css: "#8B929B"),
+            shadow: ShadowSpec(layers: [.init(color: Color.black.opacity(0.42), radius: 14, y: 6), .init(color: Color.black.opacity(0.28), radius: 2, y: 1)]),
+            shadowLg: ShadowSpec(layers: [.init(color: Color.black.opacity(0.55), radius: 24, y: 12), .init(color: Color.black.opacity(0.32), radius: 4, y: 2)]),
+            brandBg: Color(css: "#0A0B0D"), brandCaption: Color(css: "#939CA8"),
             mist1: .clear, mist2: .clear, mist3: .clear,
             hazeLayers: [],
-            hazeBase: [.init(color: Color(css: "#0E0F11"), location: 0), .init(color: Color(css: "#0E0F11"), location: 1)])
+            hazeBase: [.init(color: Color(css: "#0A0B0D"), location: 0), .init(color: Color(css: "#0A0B0D"), location: 1)])
     }()
 
     static let light: Theme = {
         var t = covert
         t.id = .light; t.isDark = false
-        t.bg = Color(css: "#eef0f3"); t.sidebar = Color(css: "#f7f8fa"); t.surface = Color(css: "#ffffff")
-        t.surface2 = Color(css: "#f3f5f7"); t.field = Color(css: "#f7f8fa"); t.edge = Color(css: "#ffffff")
-        t.ink = Color(css: "#14171c"); t.ink2 = Color(css: "#363c45"); t.muted = Color(css: "#646d78"); t.faint = Color(css: "#8a929d")
-        t.line = Color(css: "#dfe3e8"); t.line2 = Color(css: "#c5ccd4")
-        t.accent = Color(css: "#1a1e24"); t.accent2 = Color(css: "#2c323b"); t.onAccent = Color(css: "#f5f7fa"); t.ring = Color(css: "#1a1e2422")
-        t.btnPrimaryBg = t.accent; t.btnPrimaryInk = t.onAccent; t.btnPrimaryLine = t.accent; t.btnPrimaryHover = t.accent2
+        t.bg = Color(css: "#E8EBF0"); t.sidebar = Color(css: "#F2F4F7"); t.surface = Color(css: "#FFFFFF")
+        t.surface2 = Color(css: "#F4F6F9"); t.field = Color(css: "#E9EDF2"); t.edge = Color(css: "#FFFFFF")
+        t.ink = Color(css: "#12151A"); t.ink2 = Color(css: "#343B46"); t.muted = Color(css: "#5F6875"); t.faint = Color(css: "#7E8794")
+        t.line = Color(css: "#D4DAE2"); t.line2 = Color(css: "#BCC5D0")
+        t.accent = Color(css: "#9C6936"); t.accent2 = Color(css: "#B37B44"); t.onAccent = Color(css: "#FFFFFF"); t.ring = Color(css: "#9C693622")
+        t.btnPrimaryBg = Color(css: "#171B22"); t.btnPrimaryInk = Color(css: "#FFFFFF"); t.btnPrimaryLine = Color(css: "#171B22"); t.btnPrimaryHover = Color(css: "#282F3B")
         t.ok = Color(css: "#2f6b4a"); t.okBg = Color(css: "#e9f3ed"); t.okLine = Color(css: "#bcd8c7")
         t.warn = Color(css: "#7a5a14"); t.warnBg = Color(css: "#f9f2dd"); t.warnLine = Color(css: "#e4d3a4")
         t.bad = Color(css: "#9a3843"); t.badBg = Color(css: "#f9e9eb"); t.badLine = Color(css: "#e5bfc4")
-        t.shadow = .none
-        t.shadowLg = .none
-        t.brandCaption = Color(css: "#5a6370")
+        t.shadow = ShadowSpec(layers: [.init(color: Color.black.opacity(0.07), radius: 10, y: 3), .init(color: Color.black.opacity(0.04), radius: 2, y: 1)])
+        t.shadowLg = ShadowSpec(layers: [.init(color: Color.black.opacity(0.12), radius: 22, y: 8), .init(color: Color.black.opacity(0.05), radius: 3, y: 1)])
+        t.brandCaption = Color(css: "#5F6875")
         t.mist1 = .clear; t.mist2 = .clear; t.mist3 = .clear
         t.hazeLayers = []
-        t.hazeBase = [.init(color: Color(css: "#eef0f3"), location: 0), .init(color: Color(css: "#eef0f3"), location: 1)]
+        t.hazeBase = [.init(color: Color(css: "#E8EBF0"), location: 0), .init(color: Color(css: "#E8EBF0"), location: 1)]
         return t
     }()
 

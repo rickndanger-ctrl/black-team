@@ -45,6 +45,9 @@ public actor GuestRPCProcess {
 
     private func markExited() { exited = true; process = nil }
 
+    /// The spawned backend's process id, while it is running.
+    public func currentPID() -> Int32? { process?.pid }
+
     public func stop() {
         guard let running = process, !exited else { process = nil; return }
         running.send(signal: SIGTERM)

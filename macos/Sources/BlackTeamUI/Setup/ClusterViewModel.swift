@@ -131,8 +131,18 @@ final class ClusterViewModel: ObservableObject {
 
     func generatePairingCode() async {
         guard let coordinator else { return }
-        await coordinator.generatePairingCode()
+        do { try await coordinator.startPairingWindow(hostName: Host.current().localizedName ?? "Mac") }
+        catch { self.error = plainMessage(error) }
         introduceCode = snapshot.pairingCode
+    }
+
+    /// "Introduce to Cluster" on the Guest side: pairs with the Host's discovered `cid == "PAIR"` beacon (or,
+    /// if none was discovered yet, nothing happens — the person is shown the beacon status line instead).
+    func introduceToCluster() async {
+        guard let coordinator else { return }
+        let code = pairingEntry
+        await run { try await coordinator.pairWithHost(code: code) }
+        if error == nil { pairingEntry = "" }
     }
 
     func dismissReturningPeerNotice() async {

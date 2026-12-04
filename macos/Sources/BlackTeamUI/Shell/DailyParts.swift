@@ -129,24 +129,31 @@ struct ThemePicker: View {
 struct NavRow: View {
     let title: String
     var icon: BTIcon?
+    var symbol: String?
     var arrow = false
     let selected: Bool
     let action: () -> Void
     @Environment(\.btTheme) private var theme
 
+    init(title: String, icon: BTIcon? = nil, symbol: String? = nil, arrow: Bool = false, selected: Bool, action: @escaping () -> Void) {
+        self.title = title; self.icon = icon; self.symbol = symbol; self.arrow = arrow; self.selected = selected; self.action = action
+    }
+
     var body: some View {
         Button(action: action) {
             HStack(spacing: 11) {
                 if let icon { IconView(icon, size: 16) }
-                Text(title).font(BTFont.body(12.5, .medium)).lineLimit(1)
+                else if let symbol { Image(systemName: symbol).font(.system(size: 13, weight: .medium)).frame(width: 16, height: 16) }
+                Text(title).font(BTFont.body(12.5, selected ? .semibold : .medium)).lineLimit(1)
                 Spacer(minLength: 0)
                 if arrow { IconView(.arrow, size: 14).foregroundStyle(theme.faint) }
             }
             .foregroundStyle(selected ? theme.ink : theme.muted)
             .padding(.horizontal, 12).frame(height: 38)
             .background(RoundedRectangle(cornerRadius: Theme.radius).fill(selected ? theme.surface2 : .clear))
+            .overlay(RoundedRectangle(cornerRadius: Theme.radius).stroke(selected ? theme.line : .clear, lineWidth: 1))
             .overlay(alignment: .leading) {
-                if selected { RoundedRectangle(cornerRadius: 2).fill(theme.accent).frame(width: 2).padding(.vertical, 11) }
+                if selected { RoundedRectangle(cornerRadius: 1.25).fill(theme.accent).frame(width: 2.5).padding(.vertical, 9) }
             }
             .contentShape(Rectangle())
         }

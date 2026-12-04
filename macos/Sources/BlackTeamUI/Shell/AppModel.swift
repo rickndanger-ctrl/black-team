@@ -163,7 +163,7 @@ public final class AppModel: ObservableObject {
         let folder = URL(fileURLWithPath: (try? backend.dataFolderPath()) ?? AppPaths.dataFolder())
         guard let trustStore = try? ClusterTrustStore(dataDirectory: folder) else { return }
         let discovery = ClusterDiscovery()
-        let coordinator = ClusterCoordinator(trustStore: trustStore, discovery: discovery, runtime: runtime)
+        let coordinator = ClusterCoordinator(trustStore: trustStore, discovery: discovery, runtime: runtime, liveMode: true)
         cluster.attach(coordinator, discovery: discovery)
         loops.append(Task { [weak self] in await self?.cluster.startBrowsing() })
     }

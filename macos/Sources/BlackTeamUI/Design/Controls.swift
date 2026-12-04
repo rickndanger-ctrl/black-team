@@ -39,7 +39,12 @@ struct BTButtonStyle: ButtonStyle {
                         .frame(height: controlHeight)
                         .foregroundStyle(ink)
                         .background(RoundedRectangle(cornerRadius: Theme.radius).fill(fill))
+                        .overlay(alignment: .top) {
+                            LinearGradient(colors: [.clear, theme.edge, .clear], startPoint: .leading, endPoint: .trailing)
+                                .frame(height: 1).padding(.horizontal, Theme.radius)
+                        }
                         .overlay(RoundedRectangle(cornerRadius: Theme.radius).stroke(border, lineWidth: 1))
+                        .btShadow(kind == .primary ? theme.shadow : .none)
                 }
             }
             .labelStyle(BTButtonLabelStyle())
@@ -66,7 +71,7 @@ struct BTButtonStyle: ButtonStyle {
             switch kind {
             case .primary: return hover ? theme.btnPrimaryHover : theme.btnPrimaryBg
             case .danger: return theme.badBg
-            default: return hover ? theme.surface2 : .clear
+            default: return hover ? theme.surface2 : theme.surface2.opacity(0.85)
             }
         }
         private var border: Color {
@@ -129,12 +134,12 @@ struct BTPanel<Content: View>: View {
         content
             .padding(padding + 1)   // the 1 point border sits outside the padding, as in CSS
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: Theme.radiusLg, style: .continuous).fill(theme.surface))
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(theme.surface))
             .overlay(alignment: .top) {
                 LinearGradient(colors: [.clear, theme.edge, .clear], startPoint: .leading, endPoint: .trailing)
-                    .frame(height: 1).padding(.horizontal, Theme.radiusLg)
+                    .frame(height: 1).padding(.horizontal, 12)
             }
-            .overlay(RoundedRectangle(cornerRadius: Theme.radiusLg, style: .continuous).stroke(theme.line, lineWidth: 1))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(theme.line, lineWidth: 1))
             .btShadow(theme.shadow)
     }
 }

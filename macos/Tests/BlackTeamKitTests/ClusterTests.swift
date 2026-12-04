@@ -234,6 +234,60 @@ final class ClusterTests: XCTestCase {
         await guest.stop()
         await fulfillment(of: [expectation], timeout: 2)
     }
+
+    func testLivePairingServerAndClientExchangesSharedSecretAndRejectsWrongCode() async throws {
+        let hostDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let guestDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: hostDir); try? FileManager.default.removeItem(at: guestDir) }
+        let hostTrust = try ClusterTrustStore(dataDirectory: hostDir)
+        let guestTrust = try ClusterTrustStore(dataDirectory: guestDir)
+        let hostIdentity = await hostTrust.identity()
+        let guestIdentity = await guestTrust.identity()
+        let code = await hostTrust.generatePairingCode()
+
+        let server = ClusterPairingServer(trustStore: hostTrust, hostIdentity: hostIdentity, hostName: "Host Mini", hostFingerprint: hostIdentity.nodeId)
+        let port = try await server.start()
+        defer { Task { await server.stop() } }
+
+        // A wrong code is rejected cleanly: no secret is pinned on either side, and the listener stays up.
+        do {
+            _ = try await ClusterPairingClient.pair(host: "127.0.0.1", port: port, code: "000000", guestIdentity: guestIdentity,
+                                                     guestName: "Guest Mini", guestFingerprint: guestIdentity.nodeId, trustStore: guestTrust)
+            XCTFail("Expected the wrong code to be rejected.")
+        } catch {}
+        let secretAfterWrongCode = await guestTrust.sharedSecret(nodeId: hostIdentity.nodeId)
+        XCTAssertNil(secretAfterWrongCode)
+
+        // The right code pins the identical freshly minted secret into both Host and Guest trust stores.
+        let result = try await ClusterPairingClient.pair(host: "127.0.0.1", port: port, code: code, guestIdentity: guestIdentity,
+                                                          guestName: "Guest Mini", guestFingerprint: guestIdentity.nodeId, trustStore: guestTrust)
+        XCTAssertEqual(result.hostNodeId, hostIdentity.nodeId)
+        let hostSecret = await hostTrust.sharedSecret(nodeId: guestIdentity.nodeId)
+        let guestSecret = await guestTrust.sharedSecret(nodeId: hostIdentity.nodeId)
+        XCTAssertNotNil(hostSecret)
+        XCTAssertEqual(hostSecret, guestSecret)
+
+        // The freshly paired stores immediately authenticate a real GuestRPCTunnel + HostRPCTunnel pair.
+        let echoPort = try await reserveLoopbackPort()
+        let echo = try EchoServer(port: echoPort); try await echo.start()
+        defer { echo.stop() }
+        let tunnelPort = try await reserveLoopbackPort()
+        let guestTunnel = GuestRPCTunnel(port: tunnelPort, trustStore: guestTrust, backendPort: echoPort)
+        try await guestTunnel.start()
+        defer { Task { await guestTunnel.stop() } }
+        let localPort = try await reserveLoopbackPort()
+        let hostTunnel = HostRPCTunnel(localProxyPort: localPort, guestHost: "127.0.0.1", guestPort: tunnelPort,
+                                        nodeId: hostIdentity.nodeId, peerNodeId: guestIdentity.nodeId, sharedSecret: hostSecret!)
+        try await hostTunnel.start()
+        defer { Task { await hostTunnel.stop() } }
+
+        let client = try await rawClient(connectTo: localPort)
+        defer { client.cancel() }
+        let payload = Data("freshly paired".utf8)
+        try await send(client, payload)
+        let echoed = await receiveSome(client)
+        XCTAssertEqual(echoed, payload)
+    }
 #endif
 }
 

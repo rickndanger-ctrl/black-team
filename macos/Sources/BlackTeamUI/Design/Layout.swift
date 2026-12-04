@@ -59,15 +59,16 @@ struct BTInlineNote<Content: View>: View {
     }
 }
 
-/// The browser's own checkbox on a dark page (Chromium): 13 points, a pale blue fill with a dark tick when ticked.
+/// A checkbox styled to the current theme: an accent fill with an inked tick when ticked.
 struct BTCheckMark: View {
     let on: Bool
     var size: CGFloat = 13
+    @Environment(\.btTheme) private var theme
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 2.5).fill(on ? Color(css: "#99c8ff") : Color(css: "#3b3b3b"))
-            if !on { RoundedRectangle(cornerRadius: 2.5).stroke(Color(css: "#767676"), lineWidth: 1) }
-            if on { IconView(.check, size: size * 0.8, stroke: 3).foregroundStyle(Color(css: "#3b3b3b")) }
+            RoundedRectangle(cornerRadius: 2.5).fill(on ? theme.accent : theme.field)
+            if !on { RoundedRectangle(cornerRadius: 2.5).stroke(theme.line2, lineWidth: 1) }
+            if on { IconView(.check, size: size * 0.8, stroke: 3).foregroundStyle(theme.onAccent) }
         }
         .frame(width: size, height: size)
     }

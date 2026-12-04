@@ -37,23 +37,31 @@ struct InstantClusterPanel: View {
             HStack {
                 Text("COMBINED POOL").btEyebrow(theme)
                 Spacer()
-                Text("\(cluster.totalPoolGiB, specifier: "%.1f") GB total").font(BTFont.mono(11)).foregroundStyle(theme.ink2)
             }
-            GeometryReader { geo in
-                HStack(spacing: 2) {
-                    segment(width: geo.size.width, fraction: cluster.localHostBudgetGiB / max(cluster.totalPoolGiB, 0.01), color: theme.accent)
+            VStack(alignment: .leading, spacing: 12) {
+                Text("\(cluster.totalPoolGiB, specifier: "%.1f") GB").font(BTFont.mono(20, .semibold)).foregroundStyle(theme.ink)
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        RoundedRectangle(cornerRadius: 5).fill(theme.bg)
+                        HStack(spacing: 2) {
+                            segment(width: geo.size.width, fraction: cluster.localHostBudgetGiB / max(cluster.totalPoolGiB, 0.01), color: theme.accent)
+                            ForEach(cluster.snapshot.activePeers, id: \.nodeId) { peer in
+                                segment(width: geo.size.width, fraction: (Double(peer.safeLendMB) / 1024) / max(cluster.totalPoolGiB, 0.01), color: theme.ok)
+                            }
+                        }
+                    }
+                }
+                .frame(height: 10)
+                HStack(spacing: 14) {
+                    legend(color: theme.accent, text: String(format: "This Mac \u{00B7} %.1f GB host budget", cluster.localHostBudgetGiB))
                     ForEach(cluster.snapshot.activePeers, id: \.nodeId) { peer in
-                        segment(width: geo.size.width, fraction: (Double(peer.safeLendMB) / 1024) / max(cluster.totalPoolGiB, 0.01), color: theme.ok)
+                        legend(color: theme.ok, text: String(format: "%@ \u{00B7} %.1f GB", peer.name, Double(peer.safeLendMB) / 1024.0))
                     }
                 }
             }
-            .frame(height: 8)
-            HStack(spacing: 14) {
-                legend(color: theme.accent, text: String(format: "This Mac \u{00B7} %.1f GB host budget", cluster.localHostBudgetGiB))
-                ForEach(cluster.snapshot.activePeers, id: \.nodeId) { peer in
-                    legend(color: theme.ok, text: String(format: "%@ \u{00B7} %.1f GB", peer.name, Double(peer.safeLendMB) / 1024.0))
-                }
-            }
+            .padding(14)
+            .background(RoundedRectangle(cornerRadius: 8).fill(theme.field))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.line, lineWidth: 1))
             Text(poolHint).btBody(11.5, 1.6, theme.muted).padding(.top, 2)
         }
     }
@@ -73,16 +81,18 @@ struct InstantClusterPanel: View {
         HStack(spacing: 6) { Circle().fill(color).frame(width: 6, height: 6); Text(text).font(BTFont.mono(10.5)).foregroundStyle(theme.ink2) }
     }
 
+    /// Discovered peers minus the Host's own temporary pairing beacon(s) — never a lendable device.
+    private var lendablePeers: [ClusterPeer] { cluster.snapshot.discoveredPeers.filter { !isPairingBeacon($0) } }
+
+    /// The other Mac's pairing beacon, when this Mac is browsing as a Guest looking to pair in.
+    private var pairingBeacon: ClusterPeer? { cluster.snapshot.discoveredPeers.first(where: isPairingBeacon) }
+
     // MARK: Role controls
 
     @ViewBuilder private var roleControls: some View {
         VStack(alignment: .leading, spacing: 14) {
             if cluster.snapshot.role == .off {
-                Picker("", selection: $mode) {
-                    ForEach(Mode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
+                BTSegmented(options: Mode.allCases.map { ($0, $0.rawValue) }, selection: $mode)
             }
             if cluster.snapshot.role == .guest || (cluster.snapshot.role == .off && mode == .guest) {
                 guestControls
@@ -95,10 +105,17 @@ struct InstantClusterPanel: View {
     private var hostControls: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("NEARBY DEVICES").btEyebrow(theme)
-            if cluster.snapshot.discoveredPeers.isEmpty {
-                CardText("No other Black Team Mac was found on this network yet.", small: true)
+            if lendablePeers.isEmpty {
+                HStack(spacing: 12) {
+                    Image(systemName: "dot.radiowaves.left.and.right").font(.system(size: 15, weight: .medium)).foregroundStyle(theme.faint)
+                    Text("No other Black Team Mac was found on this network yet.").btBody(11.5, 1.5, theme.muted)
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 8).fill(theme.field))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.line, lineWidth: 1))
             } else {
-                ForEach(cluster.snapshot.discoveredPeers, id: \.nodeId) { peer in peerRow(peer) }
+                ForEach(lendablePeers, id: \.nodeId) { peer in peerRow(peer) }
             }
             HStack(spacing: 10) {
                 Button("Introduce Device") { Task { await cluster.generatePairingCode() } }.buttonStyle(.btSecondary)
@@ -154,9 +171,13 @@ struct InstantClusterPanel: View {
             }
             Toggle("Auto-Recluster on Home Network", isOn: $cluster.autoReclusterToggle).toggleStyle(.switch)
             Toggle("Keep Mac awake while lending", isOn: $cluster.keepAwakeToggle).toggleStyle(.switch)
+            if let beacon = pairingBeacon {
+                CardText("Found \(beacon.name) ready to pair \u{2014} enter its 6-digit code", small: true)
+            }
             HStack(spacing: 10) {
                 BTTextField("6-digit code", text: $cluster.pairingEntry, mono: true, compactHeight: 32).frame(width: 140)
-                Button("Introduce to Cluster") { }.buttonStyle(.btSecondary)
+                Button("Introduce to Cluster") { Task { await cluster.introduceToCluster() } }.buttonStyle(.btSecondary)
+                    .disabled(cluster.pairingEntry.count != 6 || cluster.busy)
                 Spacer()
                 if cluster.snapshot.role == .guest {
                     Button("Stop Lending & Reclaim RAM") { Task { await cluster.stopLending() } }.buttonStyle(.btDanger)
@@ -186,21 +207,37 @@ struct ClusterCommitmentSheet: View {
         cluster.snapshot.discoveredPeers.contains { cluster.selectedPeerIds.contains($0.nodeId) && $0.linkType == .wifi }
     }
 
+    /// The selected model's real context window, or the old safe default when nothing is selected yet.
+    private var activeModelContext: Int { model.status?.config.model.context ?? 16384 }
+
+    /// The selected model's real file size, or 8 GiB when it cannot be read (no model selected, or a non-GGUF source).
+    private var activeModelGiB: Double {
+        let path = model.status?.config.model.file ?? ""
+        guard !path.isEmpty, let attributes = try? FileManager.default.attributesOfItem(atPath: path),
+              let size = attributes[.size] as? UInt64, size > 0 else { return 8.0 }
+        return Double(size) / 1_073_741_824.0
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("BEFORE YOU CLUSTER").font(BTFont.mono(11)).tracking(1.6).foregroundStyle(theme.warn)
             Text(target == .host ? "Clustering reloads your model." : "Lending RAM reloads the model on the host.")
                 .font(BTFont.body(22, .semibold)).tracking(-0.3).foregroundStyle(theme.ink).padding(.top, 10)
             VStack(alignment: .leading, spacing: 14) {
-                point("~10-Second Reload", "llama.cpp locks tensor splits at model-load time. Joining or leaving reloads the active model.")
-                point("Stay Connected Until You Uncluster", "Closing the lid, sleeping, or leaving Wi-Fi mid-session drops the peer and pauses inference until reload.")
-                point("Zero Guest Disk Writes & Hard OS Reserve", "Zero model files are copied to guest storage. macOS reserve RAM stays protected.")
-                if hasWifiPeer { point("Wi-Fi Is Slower", "A selected device is on Wi-Fi, which is slower than a wired Ethernet or Thunderbolt connection.") }
+                point("1", "~10-Second Reload", "llama.cpp locks tensor splits at model-load time. Joining or leaving reloads the active model.")
+                point("2", "Stay Connected Until You Uncluster", "Closing the lid, sleeping, or leaving Wi-Fi mid-session drops the peer and pauses inference until reload.")
+                point("3", "Zero Guest Disk Writes & Hard OS Reserve", "Zero model files are copied to guest storage. macOS reserve RAM stays protected.")
+                if hasWifiPeer { point("4", "Wi-Fi Is Slower", "A selected device is on Wi-Fi, which is slower than a wired Ethernet or Thunderbolt connection.") }
             }
+            .padding(16)
+            .background(RoundedRectangle(cornerRadius: 8).fill(theme.field))
+            .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.line, lineWidth: 1))
             .padding(.top, 20)
             HStack(spacing: 12) {
                 Button("Cancel") { cluster.cancelCommitment(); dismiss() }.buttonStyle(.btSecondary)
-                Button("Lock In & Cluster") { Task { await cluster.confirmCommitment(contextSize: 16384, modelGiB: 8); dismiss() } }.buttonStyle(.btPrimary)
+                Button("Lock In & Cluster") {
+                    Task { await cluster.confirmCommitment(contextSize: activeModelContext, modelGiB: activeModelGiB); dismiss() }
+                }.buttonStyle(.btPrimary)
             }
             .padding(.top, 24)
         }
@@ -210,10 +247,15 @@ struct ClusterCommitmentSheet: View {
         .overlay(RoundedRectangle(cornerRadius: Theme.radiusLg).stroke(theme.warnLine, lineWidth: 2))
     }
 
-    private func point(_ title: String, _ body: String) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(BTFont.body(14, .semibold)).foregroundStyle(theme.ink)
-            Text(body).btBody(12.5, 1.6, theme.muted)
+    private func point(_ number: String, _ title: String, _ body: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            Text(number).font(BTFont.mono(11, .semibold)).foregroundStyle(theme.onAccent)
+                .frame(width: 20, height: 20)
+                .background(Circle().fill(theme.accent))
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(BTFont.body(14, .semibold)).foregroundStyle(theme.ink)
+                Text(body).btBody(12.5, 1.6, theme.muted)
+            }
         }
     }
 }
@@ -230,6 +272,17 @@ struct ClusterLockBanner: View {
         _cluster = ObservedObject(wrappedValue: model.cluster)
     }
 
+    /// The selected model's real context window, or the old safe default when nothing is selected yet.
+    private var activeModelContext: Int { model.status?.config.model.context ?? 16384 }
+
+    /// The selected model's real file size, or 8 GiB when it cannot be read (no model selected, or a non-GGUF source).
+    private var activeModelGiB: Double {
+        let path = model.status?.config.model.file ?? ""
+        guard !path.isEmpty, let attributes = try? FileManager.default.attributesOfItem(atPath: path),
+              let size = attributes[.size] as? UInt64, size > 0 else { return 8.0 }
+        return Double(size) / 1_073_741_824.0
+    }
+
     var body: some View {
         VStack(spacing: 8) {
             if cluster.snapshot.role == .host {
@@ -242,11 +295,11 @@ struct ClusterLockBanner: View {
                     action: "Stop Lending & Reclaim RAM") { Task { await cluster.stopLending() } }
             }
             if let text = cluster.snapshot.disconnectedPeerNotice {
-                row(kind: .warn, text: text, action: "Reload on Remaining Devices") { Task { await cluster.reloadOnRemainingDevices(contextSize: 16384, modelGiB: 8) } }
+                row(kind: .warn, text: text, action: "Reload on Remaining Devices") { Task { await cluster.reloadOnRemainingDevices(contextSize: activeModelContext, modelGiB: activeModelGiB) } }
             }
             if let peer = cluster.snapshot.returningPeerNotice {
                 row(kind: .notice, text: "\(peer.name) (+\(peer.safeLendMB / 1024) GB) is back \u{2014} Rebalance & Reload (~10s)",
-                    action: "Rebalance & Reload") { Task { await cluster.reloadOnRemainingDevices(contextSize: 16384, modelGiB: 8) } }
+                    action: "Rebalance & Reload") { Task { await cluster.reloadOnRemainingDevices(contextSize: activeModelContext, modelGiB: activeModelGiB) } }
             }
             if cluster.snapshot.localNetworkDenied {
                 row(kind: .warn, text: "Black Team cannot see your local network, so Instant Cluster cannot find other Macs.", action: "Open Local Network Settings") {

@@ -47,14 +47,30 @@ public actor ClusterCoordinator {
     private let trustStore: ClusterTrustStore
     private let discovery: ClusterDiscovery
     private let runtime: ClusterRuntimeControl
+    /// `false` in unit tests, so they stay fast and pure (no real process, sockets or Bonjour). The real
+    /// app passes `true`, so Instant Cluster actually spawns `llama-rpc-server`, opens live tunnels, and
+    /// advertises/accepts real pairing connections.
+    private let liveMode: Bool
     private var snap = ClusterSessionSnapshot()
     private var continuations: [UUID: AsyncStream<ClusterSessionSnapshot>.Continuation] = [:]
     #if canImport(IOKit)
     private var sleepAssertion: IOPMAssertionID?
     #endif
 
-    public init(trustStore: ClusterTrustStore, discovery: ClusterDiscovery = ClusterDiscovery(), runtime: ClusterRuntimeControl) {
-        self.trustStore = trustStore; self.discovery = discovery; self.runtime = runtime
+    // Live guest lending
+    private var guestProcess: GuestRPCProcess?
+    private var guestTunnel: GuestRPCTunnel?
+    private var guestWatchdogTask: Task<Void, Never>?
+
+    // Live host clustering
+    private var hostTunnels: [String: HostRPCTunnel] = [:]
+
+    // Live pairing window
+    private var pairingServer: ClusterPairingServer?
+    private var pairingWindowTask: Task<Void, Never>?
+
+    public init(trustStore: ClusterTrustStore, discovery: ClusterDiscovery = ClusterDiscovery(), runtime: ClusterRuntimeControl, liveMode: Bool = false) {
+        self.trustStore = trustStore; self.discovery = discovery; self.runtime = runtime; self.liveMode = liveMode
     }
 
     public func snapshot() -> ClusterSessionSnapshot { snap }
@@ -82,9 +98,60 @@ public actor ClusterCoordinator {
         guard commitmentAcknowledged else {
             throw BlackTeamError("Review the reload and stay-connected commitment before clustering.")
         }
-        let plan = try TensorSplitPlanner.plan(hostSafeGiB: hostSafeGiB, guests: selectedPeers, rpcTargets: rpcTargets,
+
+        var startedTunnels: [String: HostRPCTunnel] = [:]
+        if liveMode {
+            let identity = await trustStore.identity()
+            for (peer, target) in zip(selectedPeers, rpcTargets) {
+                guard let secret = await trustStore.sharedSecret(nodeId: peer.nodeId) else {
+                    for tunnel in startedTunnels.values { await tunnel.stop() }
+                    throw BlackTeamError("Pair \(peer.name) first with Introduce Device.")
+                }
+                guard target.hasPrefix("127.0.0.1:"), let port = Int(target.dropFirst("127.0.0.1:".count)) else {
+                    for tunnel in startedTunnels.values { await tunnel.stop() }
+                    throw BlackTeamError("Invalid cluster tunnel target for \(peer.name).")
+                }
+                let tunnel = HostRPCTunnel(localProxyPort: port, guestHost: peer.host, guestPort: peer.tlsPort,
+                                           nodeId: identity.nodeId, peerNodeId: peer.nodeId, sharedSecret: secret,
+                                           onPeerDisconnected: { [weak self] nodeId, reason in
+                                               Task { await self?.handleHostPeerDisconnected(name: peer.name, nodeId: nodeId, reason: reason) }
+                                           })
+                do { try await tunnel.start() }
+                catch {
+                    for started in startedTunnels.values { await started.stop() }
+                    throw BlackTeamError("Could not connect to \(peer.name): \(Self.describe(error))")
+                }
+                startedTunnels[peer.nodeId] = tunnel
+            }
+        }
+
+        let plan: ClusterLaunchPlan
+        do {
+            plan = try TensorSplitPlanner.plan(hostSafeGiB: hostSafeGiB, guests: selectedPeers, rpcTargets: rpcTargets,
                                                contextSize: contextSize, modelGiB: modelGiB)
+        } catch {
+            for tunnel in startedTunnels.values { await tunnel.stop() }
+            throw error
+        }
+
         await runtime.setClusterPlan(plan)
+
+        if liveMode {
+            let wasRunning = snap.role == .host && !hostTunnels.isEmpty
+            do {
+                if wasRunning { try await runtime.stop(force: true) }
+                _ = try await runtime.start()
+                for tunnel in hostTunnels.values { await tunnel.stop() }
+                hostTunnels = startedTunnels
+            } catch {
+                for tunnel in startedTunnels.values { await tunnel.stop() }
+                await runtime.setClusterPlan(hostTunnels.isEmpty ? nil : snap.activePlan)
+                snap.lastError = Self.describe(error)
+                publish()
+                throw error
+            }
+        }
+
         snap.role = .host
         snap.activePeers = selectedPeers
         snap.activePlan = plan
@@ -94,13 +161,14 @@ public actor ClusterCoordinator {
         publish()
     }
 
-    /// Locks in guest lending: nothing is sent anywhere by this call alone; it only records the lease the person
-    /// chose and, if asked, keeps this Mac from sleeping while it is lending.
+    /// Locks in guest lending: spawns the loopback-only `llama-rpc-server`, opens the authenticated LAN tunnel
+    /// to it, advertises this Mac over Bonjour, and starts the 2-second memory watchdog, all when `liveMode`.
     public func confirmAndStartGuestLending(lendGiB: Double, freeGiB: Double, keepAwake: Bool, autoRecluster: Bool,
-                                             commitmentAcknowledged: Bool) throws {
+                                             commitmentAcknowledged: Bool) async throws {
         guard commitmentAcknowledged else {
             throw BlackTeamError("Review the reload and stay-connected commitment before lending.")
         }
+        if liveMode { try await startLiveGuestLending(lendGiB: lendGiB) }
         snap.role = .guest
         snap.guestLendGiB = lendGiB
         snap.guestFreeGiB = freeGiB
@@ -113,6 +181,10 @@ public actor ClusterCoordinator {
     }
 
     public func stopHostCluster() async {
+        if liveMode {
+            for tunnel in hostTunnels.values { await tunnel.stop() }
+            hostTunnels = [:]
+        }
         await runtime.setClusterPlan(nil)
         snap.role = .off
         snap.activePeers = []
@@ -122,7 +194,15 @@ public actor ClusterCoordinator {
         publish()
     }
 
-    public func stopGuestLending() {
+    public func stopGuestLending() async {
+        guestWatchdogTask?.cancel(); guestWatchdogTask = nil
+        if liveMode {
+            await discovery.stopAdvertising()
+            if let tunnel = guestTunnel { await tunnel.stop() }
+            if let process = guestProcess { await process.stop() }
+        }
+        guestTunnel = nil
+        guestProcess = nil
         snap.role = .off
         snap.guestLendGiB = 0
         snap.guestFreeGiB = 0
@@ -131,6 +211,69 @@ public actor ClusterCoordinator {
         releaseKeepAwake()
         publish()
     }
+
+    // MARK: Live guest lending
+
+    private func startLiveGuestLending(lendGiB: Double) async throws {
+        guard let rpcExecutable = Self.locateRPCServerExecutable() else {
+            throw BlackTeamError("llama-rpc-server was not found. Install the Black Team runtime, or place llama-rpc-server in ~/.local/bin or /opt/homebrew/bin.")
+        }
+        let rpcPort = try await reserveLoopbackPort()
+        let process = GuestRPCProcess(executable: rpcExecutable, port: rpcPort)
+        try await process.start()
+
+        let tunnel = GuestRPCTunnel(port: 0, trustStore: trustStore, backendPort: rpcPort)
+        do { try await tunnel.start() }
+        catch { await process.stop(); throw error }
+        let tlsPort = await tunnel.listeningPort
+
+        let identity = await trustStore.identity()
+        let info = SystemInfo.memoryInfo()
+        let localPeer = ClusterPeer(nodeId: identity.nodeId, name: Self.localMacName(), chip: SystemInfo.cpuTopology().name,
+                                    totalMB: info.total / (1024 * 1024), safeLendMB: Int(lendGiB * 1024), linkType: .ethernet,
+                                    clusterId: identity.nodeId, state: .ready, host: "127.0.0.1", tlsPort: tlsPort)
+        do { try await discovery.startAdvertising(localPeer) }
+        catch { await tunnel.stop(); await process.stop(); throw error }
+
+        guestProcess = process
+        guestTunnel = tunnel
+        let leasedBytes = Int(lendGiB * 1024 * 1024 * 1024)
+        let pid = await process.currentPID()
+        guestWatchdogTask = Task { [weak self] in await self?.runGuestWatchdog(pid: pid, leasedBytes: leasedBytes) }
+    }
+
+    private func runGuestWatchdog(pid: Int32?, leasedBytes: Int) async {
+        let watchdog = GuestMemoryWatchdog(memory: {
+            let info = SystemInfo.memoryInfo()
+            let rss = pid.flatMap { SystemInfo.processMemory(Int($0))?.resident } ?? 0
+            return (info.available, rss)
+        }, onEmergencyReclaim: {})
+        while guestTunnel != nil {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard guestTunnel != nil else { break }
+            let info = SystemInfo.memoryInfo()
+            let reserveFloor = SafeLendCalculator.calculate(totalBytes: info.total, availableBytes: info.available).reserveBytes
+            let health = watchdog.evaluate(reserveFloor: reserveFloor, leasedBytes: leasedBytes)
+            snap.guestFreeGiB = Double(info.available) / Double(1024 * 1024 * 1024)
+            snap.guestHealth = health
+            publish()
+            if case .critical = health { await stopGuestLending(); break }
+        }
+    }
+
+    #if os(macOS)
+    private static func localMacName() -> String { Host.current().localizedName ?? "Mac" }
+    #else
+    private static func localMacName() -> String { ProcessInfo.processInfo.hostName }
+    #endif
+
+    private static func locateRPCServerExecutable() -> String? {
+        if let found = RuntimeInstaller.rpcServerExecutable(beside: "") { return found }
+        let homebrew = "/opt/homebrew/bin/llama-rpc-server"
+        return FileManager.default.isExecutableFile(atPath: homebrew) ? homebrew : nil
+    }
+
+    private static func describe(_ error: Error) -> String { (error as? BlackTeamError)?.message ?? error.localizedDescription }
 
     // MARK: Discovery
 
@@ -153,6 +296,75 @@ public actor ClusterCoordinator {
     }
 
     public func clearPairingCode() {
+        snap.pairingCode = nil
+        publish()
+    }
+
+    // MARK: Live pairing window
+
+    /// Host side: opens a real `ClusterPairingServer`, generates the 6-digit code, and (live mode) advertises
+    /// a temporary `cid == "PAIR"` Bonjour beacon so the Guest can find this Mac without typing an IP. Expires
+    /// automatically after 120s, matching `ClusterTrustStore`'s own code TTL.
+    public func startPairingWindow(hostName: String) async throws {
+        pairingWindowTask?.cancel(); pairingWindowTask = nil
+        await pairingServer?.stop()
+        let identity = await trustStore.identity()
+        let fingerprint = identity.nodeId
+        let server = ClusterPairingServer(trustStore: trustStore, hostIdentity: identity, hostName: hostName, hostFingerprint: fingerprint,
+                                          onPaired: { [weak self] nodeId, _ in Task { await self?.handlePaired(nodeId) } })
+        let port = try await server.start()
+        pairingServer = server
+        snap.pairingCode = await trustStore.generatePairingCode()
+        publish()
+
+        if liveMode {
+            let info = SystemInfo.memoryInfo()
+            let beacon = ClusterPeer(nodeId: identity.nodeId, name: hostName, chip: SystemInfo.cpuTopology().name,
+                                     totalMB: info.total / (1024 * 1024), safeLendMB: 0, linkType: .ethernet, clusterId: "PAIR",
+                                     state: .paused, host: "127.0.0.1", tlsPort: port)
+            do { try await discovery.startAdvertising(beacon) }
+            catch { await server.stop(); pairingServer = nil; throw error }
+        }
+
+        pairingWindowTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 120_000_000_000)
+            await self?.expirePairingWindow()
+        }
+    }
+
+    private func handlePaired(_ nodeId: String) async {
+        guard !snap.trustedNodeIds.contains(nodeId) else { return }
+        snap.trustedNodeIds.append(nodeId)
+        snap.pairingCode = nil
+        publish()
+        await expirePairingWindow()
+    }
+
+    private func expirePairingWindow() async {
+        pairingWindowTask?.cancel(); pairingWindowTask = nil
+        await pairingServer?.stop()
+        pairingServer = nil
+        if liveMode { await discovery.stopAdvertising() }
+        snap.pairingCode = nil
+        publish()
+    }
+
+    /// Guest side: pairs with the discovered `cid == "PAIR"` beacon (or an explicit host/port), and pins the
+    /// trust `ClusterPairingClient` just saved.
+    public func pairWithHost(code: String, host: String? = nil, port: Int? = nil) async throws {
+        let identity = await trustStore.identity()
+        let targetHost: String
+        let targetPort: Int
+        if let host, let port {
+            targetHost = host; targetPort = port
+        } else if let beacon = snap.discoveredPeers.first(where: isPairingBeacon) {
+            targetHost = beacon.host; targetPort = beacon.tlsPort
+        } else {
+            throw BlackTeamError("No device is waiting to pair. Ask the other Mac to tap Introduce Device.")
+        }
+        let result = try await ClusterPairingClient.pair(host: targetHost, port: targetPort, code: code, guestIdentity: identity,
+                                                          guestName: Self.localMacName(), guestFingerprint: identity.nodeId, trustStore: trustStore)
+        if !snap.trustedNodeIds.contains(result.hostNodeId) { snap.trustedNodeIds.append(result.hostNodeId) }
         snap.pairingCode = nil
         publish()
     }
@@ -182,6 +394,7 @@ public actor ClusterCoordinator {
     public func handleHostPeerDisconnected(name: String, nodeId: String, reason: String) async {
         guard snap.role == .host else { return }
         snap.activePeers.removeAll { $0.nodeId == nodeId }
+        if liveMode, let tunnel = hostTunnels.removeValue(forKey: nodeId) { await tunnel.stop() }
         snap.disconnectedPeerNotice = "\(name) disconnected mid-session. Your conversation is saved."
         publish()
         try? await runtime.stop(force: true)

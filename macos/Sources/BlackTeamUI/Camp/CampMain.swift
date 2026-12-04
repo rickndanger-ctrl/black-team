@@ -185,17 +185,17 @@ struct WorkCard<Content: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            if let label { Text(label).font(BTFont.mono(9)).tracking(1.26).foregroundStyle(theme.faint).frame(height: 13.5, alignment: .leading).padding(.bottom, 10) }
-            if let title { Text(title).font(BTFont.body(18, .semibold)).tracking(-0.41).foregroundStyle(theme.ink).btLines(18, 1.5) }
+            if let label { Text(label).font(BTFont.mono(9)).tracking(1.26).foregroundStyle(theme.accent).frame(height: 13.5, alignment: .leading).padding(.bottom, 10) }
+            if let title { Text(title).font(BTFont.body(17, .semibold)).tracking(-0.25).foregroundStyle(theme.ink).btLines(17, 1.4) }
             content
         }
         .padding(.horizontal, 25).padding(.vertical, 23)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: Theme.radiusLg, style: .continuous).fill(theme.surface))
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(theme.surface))
         .overlay(alignment: .top) {
-            LinearGradient(colors: [.clear, theme.edge, .clear], startPoint: .leading, endPoint: .trailing).frame(height: 1).padding(.horizontal, Theme.radiusLg)
+            LinearGradient(colors: [.clear, theme.edge, .clear], startPoint: .leading, endPoint: .trailing).frame(height: 1).padding(.horizontal, 12)
         }
-        .overlay(RoundedRectangle(cornerRadius: Theme.radiusLg, style: .continuous).inset(by: 0.5).stroke(theme.line, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(theme.line, lineWidth: 1))
         .btShadow(theme.shadow)
         .padding(.bottom, verticalMargin)
     }
