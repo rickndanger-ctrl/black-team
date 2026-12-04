@@ -413,6 +413,14 @@ public final class AppModel: ObservableObject {
         return agentChoice.flatMap { agentDefaultPermission[$0] } ?? .edit
     }
 
+    /// "Skip routine approvals": routine terminal commands run without a card. Kept by the backend; this is the window's copy.
+    @Published private(set) var skipRoutineApprovals = false
+    func loadSkipRoutineApprovals() { skipRoutineApprovals = backend.skipRoutineApprovals }
+    func setSkipRoutineApprovals(_ on: Bool) {
+        do { try backend.setSkipRoutineApprovals(on); skipRoutineApprovals = backend.skipRoutineApprovals }
+        catch { self.error = plainMessage(error) }
+    }
+
     /// Changes the permission for the next message: the open conversation's, or the default for the new one's agent.
     func setAgentPermission(_ permission: AgentPermission) {
         if let threadId { threadPermissionChoice[threadId] = permission }

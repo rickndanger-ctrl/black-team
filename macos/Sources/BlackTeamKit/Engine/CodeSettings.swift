@@ -17,6 +17,10 @@ public struct CodeGlobalSettings: Equatable, Sendable {
     public var saveSkillsWithoutAsking = false
     /// The model may save skills into the project's own `skills/` folder.
     public var projectSkillsWritable = false
+    /// Routine terminal commands (installs, downloads, moving files) run without an approval card. Commands that delete,
+    /// use admin rights, reach another computer, publish with git or touch secrets still ask, and so does everything else
+    /// that asks today (sending mail and texts, desktop control, scheduled runs). Off unless the person turns it on.
+    public var skipRoutineApprovals = false
     /// Skills the person turned off, by name.
     public var skillsOff: [String] = []
     /// Prices per million tokens, by `service/model`. Nothing is built in.
@@ -29,6 +33,7 @@ public struct CodeGlobalSettings: Equatable, Sendable {
         var object: [String: JSONValue] = [
             "tokenCeiling": .number(Double(tokenCeiling)), "moneyCeiling": .number(moneyCeiling),
             "saveSkillsWithoutAsking": .bool(saveSkillsWithoutAsking), "projectSkillsWritable": .bool(projectSkillsWritable),
+            "skipRoutineApprovals": .bool(skipRoutineApprovals),
             "skillsOff": .array(skillsOff.map { .string($0) }),
             "prices": .object(prices.mapValues { $0.json }),
         ]
@@ -43,6 +48,7 @@ public struct CodeGlobalSettings: Equatable, Sendable {
         check = json?["check"]?.bool; summarize = json?["summarize"]?.bool
         saveSkillsWithoutAsking = json?["saveSkillsWithoutAsking"]?.bool == true
         projectSkillsWritable = json?["projectSkillsWritable"]?.bool == true
+        skipRoutineApprovals = json?["skipRoutineApprovals"]?.bool == true
         skillsOff = (json?["skillsOff"]?.array ?? []).compactMap(\.string)
         for (key, value) in json?["prices"]?.object ?? [:] { if let price = ModelPrice(json: value) { prices[key] = price } }
     }

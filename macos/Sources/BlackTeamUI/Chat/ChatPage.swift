@@ -258,6 +258,7 @@ struct ComposerBar: View {
                     if model.threadId == nil && model.activeAgent == nil && model.nativeHermesAvailable { codeEngineMenu }
                     permissionMenu
                 }
+                approvalsMenu
                 VoiceDictationButton(dictation: dictation, currentText: text, enabled: available && model.pending == nil) { updated in
                     drafts.set(key, message: updated)
                 }
@@ -371,6 +372,22 @@ struct ComposerBar: View {
         }
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
         .accessibilityLabel("Permissions")
+    }
+
+    /// The owner's switch for approval cards on routine terminal commands. Shown in the bar so its state is never a surprise.
+    private var approvalsMenu: some View {
+        Menu {
+            Button("Ask before risky commands") { model.setSkipRoutineApprovals(false) }
+            Button("Skip routine approvals") { model.setSkipRoutineApprovals(true) }
+            Divider()
+            Text("Deleting, admin, other computers, git push, sending mail or texts and desktop control always ask.")
+        } label: {
+            pill(model.skipRoutineApprovals ? "Approvals: routine skipped" : "Approvals: ask")
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .onAppear { model.loadSkipRoutineApprovals() }
+        .accessibilityLabel("Approval cards")
+        .help(model.skipRoutineApprovals ? "Routine terminal commands run without a card. Risky ones still ask." : "Risky terminal commands wait for your approval.")
     }
 
     private static func composerHeight(for text: String) -> CGFloat {

@@ -93,6 +93,15 @@ public final class Tools: @unchecked Sendable {
     public static let SECRET = JSPattern(#"(^|\/)(\.ssh|\.gnupg|\.aws|\.env(\..*)?|.*\.key|.*\.pem|id_[a-z0-9]+|credentials(\..*)?|auth\.json|\.netrc)(\/|\z)"#, caseInsensitive: true)
     // Commands that change the system, reach the network, or delete things wait for the user's approval.
     public static let RISKY = JSPattern(#"(^|[;&|`(\s])(sudo|su|rm|rmdir|mv|dd|mkfs|shred|truncate|chmod|chown|kill|pkill|killall|shutdown|reboot|systemctl|loginctl|crontab|curl|wget|ssh|scp|sftp|rsync|nc|ncat|telnet|tailscale|docker|podman|pacman|yay|apt|dnf|pip3?\s+(install|uninstall)|uv\s+(pip|tool|add)|npm\s+(i|install|uninstall|publish|exec)|npx|pnpm|yarn|git\s+(push|reset|clean|rebase|checkout\s+--|restore|stash\s+drop|branch\s+-D))(\s|\z)|(^|\s)(\/etc\/|\/usr\/|\/boot\/|\/var\/|~\/\.|\$HOME\/\.)|(^|[\s\/"'=])\.(config|local|ssh|gnupg|aws|kube|docker|pki|netrc|npmrc)(\/|\s|"|'|\z)"#)
+    // With "skip routine approvals" on, a risky command still waits for the person when it deletes or wipes, uses admin
+    // rights, powers the Mac down, reaches another computer, changes what runs on a timer, rewrites or publishes git
+    // history, or pipes something into a shell or an interpreter.
+    public static let ALWAYS_ASK = JSPattern(#"(^|[;&|`(\s"'])(sudo|su|rm|rmdir|dd|mkfs|shred|truncate|shutdown|reboot|crontab|launchctl|ssh|scp|sftp|rsync|nc|ncat|telnet|git\s+(push|reset|clean|rebase|checkout\s+--|restore|stash\s+drop|branch\s+-D))(\s|"|'|\z)|\s-delete(\s|\z)|\|\s*(sudo\s+)?(sh|bash|zsh|fish|python3?|node|perl|ruby|osascript)(\s|\z)"#)
+
+    /// True when this command keeps its approval card even with "skip routine approvals" on.
+    public static func alwaysAsks(_ command: String) -> Bool { ALWAYS_ASK.test(command) || SECRET.test(command) || SECRET_WORD.test(command) }
+    // A secret file named anywhere in a command (SECRET above is written for a single path, so it misses `cat .env`).
+    static let SECRET_WORD = JSPattern(#"(^|[\s\/"'=<>])(\.ssh|\.gnupg|\.aws|\.netrc|\.env(\.[\w.-]+)?|id_(rsa|dsa|ecdsa|ed25519)[\w.-]*|[\w.-]+\.(key|pem)|credentials(\.[\w.-]+)?|auth\.json)(\s|\/|"|'|;|\z)"#, caseInsensitive: true)
 
     private static func param(_ properties: [String: JSONValue], _ required: [String] = []) -> JSONValue {
         .object(["type": "object", "properties": .object(properties), "required": .array(required.map { .string($0) })])
@@ -161,6 +170,8 @@ public final class Tools: @unchecked Sendable {
     private let graph: String, graphDir: String
     /// How a scheduled (unattended) run is held: nil is the usual interactive rule (only risky commands ask).
     private let unattended: UnattendedPermission?
+    /// The person's "skip routine approvals" switch, read each time so turning it off takes effect on the next command.
+    private let skipRoutine: @Sendable () -> Bool
     /// True when this run must not change pages: `browser` click/click_ref/type/fill_ref/eval are rejected at dispatch time, whatever schema the model was shown.
     private let browserReadOnly: Bool
     private let lock = NSLock()
@@ -199,8 +210,11 @@ public final class Tools: @unchecked Sendable {
     public static func findProgram(_ name: String) -> String? { lookUpProgram(name) }
 
     /// graph: the graphify executable, when installed; its map of the workspace is kept under graphDir, not in the project.
-    public init(workspace: String, artifacts: String, undoDir: String, home: String = NSHomeDirectory(), owner: String = "The user", deny: [String] = [], limit: @escaping @Sendable () -> Int = { 8000 }, ask: @escaping Ask = { _ in "deny" }, signal: CancelSignal? = nil, useRtk: Bool = true, graph: String = "", graphDir: String = "", unattended: UnattendedPermission? = nil, browserReadOnly: Bool = false) throws {
+    public init(workspace: String, artifacts: String, undoDir: String, home: String = NSHomeDirectory(), owner: String = "The user", deny: [String] = [], limit: @escaping @Sendable () -> Int = { 8000 }, ask: @escaping Ask = { _ in "deny" }, signal: CancelSignal? = nil, useRtk: Bool = true, graph: String = "", graphDir: String = "", unattended: UnattendedPermission? = nil, browserReadOnly: Bool = false, skipRoutineApprovals: @escaping @Sendable () -> Bool = { false }) throws {
         self.unattended = unattended
+        // A scheduled run has nobody watching, so the switch never applies to it.
+        let attended = unattended == nil
+        self.skipRoutine = { attended && skipRoutineApprovals() }
         self.browserReadOnly = browserReadOnly
         guard let realRoot = PathUtil.realpath(workspace) else { throw BlackTeamError("ENOENT: no such file or directory: \(workspace)") }
         guard let realHome = PathUtil.realpath(home) else { throw BlackTeamError("ENOENT: no such file or directory: \(home)") }
@@ -511,7 +525,13 @@ public final class Tools: @unchecked Sendable {
         guard let command = args["command"]?.string, !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, JSString.length(command) <= 4000 else { throw fail("Give one shell command.") }
         // A scheduled run asks before every terminal command, whatever the command is. (Read-only never reaches here.)
         let alwaysAsk = unattended == .ask || unattended == .allowInProject
-        if alwaysAsk || Tools.RISKY.test(command) || Tools.SECRET.test(command) || denied.contains(where: { command.contains(PathUtil.basename($0)) }) {
+        let ownData = denied.contains(where: { command.contains(PathUtil.basename($0)) })
+        // What deletes, reaches out or touches secrets asks whatever the person's switch says.
+        let mustAsk = alwaysAsk || ownData || Tools.alwaysAsks(command)
+        let risky = mustAsk || Tools.RISKY.test(command)
+        // The person may have switched approval off for the routine rest.
+        let unasked = risky && !mustAsk && skipRoutine()
+        if risky && !unasked {
             let choice = await ask(ApprovalRequest(command: command, description: "Run this command on your computer?"))
             if choice != "once" { return ToolResult(output: "\(owner) declined this command. Do not retry it; continue another way or ask.", log: "run declined: \(JSString.prefix(command, 100))", error: true) }
         }
@@ -522,7 +542,7 @@ public final class Tools: @unchecked Sendable {
         let status = result.timedOut ? "timed out after \(seconds)s" : "exit \(result.code)"
         let trimmed = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let lastLine = JSString.prefix(trimmed.split(separator: "\n", omittingEmptySubsequences: false).last.map(String.init) ?? "", 120)
-        return ToolResult(output: "\(status)\n\(Tools.clip(trimmed.isEmpty ? "(no output)" : trimmed, limit()))", log: "run: \(JSString.prefix(command, 100)) \u{2192} \(status)\(lastLine.isEmpty ? "" : ": \(lastLine)")", error: result.timedOut || result.code != 0)
+        return ToolResult(output: "\(status)\n\(Tools.clip(trimmed.isEmpty ? "(no output)" : trimmed, limit()))", log: "run\(unasked ? " (not asked)" : ""): \(JSString.prefix(command, 100)) \u{2192} \(status)\(lastLine.isEmpty ? "" : ": \(lastLine)")", error: result.timedOut || result.code != 0)
     }
 
     // The map is graphify's code graph of the workspace: built on first use, rebuilt after this

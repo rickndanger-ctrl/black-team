@@ -56,9 +56,18 @@ extension Backend {
             "check": .bool(effective.check), "summarize": .bool(effective.summarize),
             "defaults": ["tokenCeiling": .number(Double(all.tokenCeiling)), "moneyCeiling": .number(all.moneyCeiling)],
             "saveSkillsWithoutAsking": .bool(all.saveSkillsWithoutAsking), "projectSkillsWritable": .bool(all.projectSkillsWritable),
+            "skipRoutineApprovals": .bool(all.skipRoutineApprovals),
         ]
         view["own"] = ["check": mine.check.map { .bool($0) } ?? .null, "summarize": mine.summarize.map { .bool($0) } ?? .null]
         return .object(view)
+    }
+
+    /// "Skip routine approvals": set from the app's own Settings page only. It is deliberately not among the settings the
+    /// local web routes can change, so a command the model runs cannot switch it on.
+    public var skipRoutineApprovals: Bool { codeSettings.global().skipRoutineApprovals }
+    public func setSkipRoutineApprovals(_ on: Bool) throws {
+        try codeSettings.updateGlobal { $0.skipRoutineApprovals = on }
+        changed()
     }
 
     /// Changes Code settings. `thread` limits the choice to that conversation; prices and the skill switches are always global.
