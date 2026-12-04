@@ -100,20 +100,17 @@ public final class Tools: @unchecked Sendable {
 
     // Also kept behind a card: sending data out with curl or wget, running a package straight off the internet (npx),
     // starting or entering a container, and writing where macOS or the shell picks things up at login.
-    static let ALWAYS_ASK_MORE = JSPattern(#"(^|[;&|`(\s"'])(curl|wget)\s([^|;&]*\s)?(-T|-d|-F|--data[\w-]*|--form[\w-]*|--upload-file|--post-data|--post-file|--body-data|--body-file)(\s|=|\z)|(^|[;&|`(\s"'])(npx|docker\s+(run|exec)|podman\s+(run|exec))(\s|\z)|LaunchAgents|LaunchDaemons|\.(zshrc|zshenv|zprofile|zlogin|bashrc|bash_profile|profile)(\s|"|'|;|\z)"#)
+    static let ALWAYS_ASK_MORE = JSPattern(#"(^|[;&|`(\s"'])(curl|wget)\s([^|;&]*\s)?(-T|-d|-F|--data[\w-]*|--form[\w-]*|--upload-file|--post-data|--post-file|--body-data|--body-file)(\s|=|\z)|(^|[;&|`(\s"'])(npx|docker\s+(run|exec)|podman\s+(run|exec))(\s|\z)|LaunchAgents|LaunchDaemons|\.git\/hooks|\.(zshrc|zshenv|zprofile|zlogin|bashrc|bash_profile|profile)(\s|"|'|;|\z)"#)
 
     // System and dot-folder paths (the path part of RISKY): a command that names one always asks.
-    static let ASK_PATHS = JSPattern(#"(^|\s|"|'|=|<|>)(\/etc\/|\/usr\/|\/boot\/|\/var\/|\/Library\/|~\/\.|\$HOME\/\.|~\/Library\/)|(^|[\s\/"'=])\.(config|local|ssh|gnupg|aws|kube|docker|pki|netrc|npmrc)(\/|\s|"|'|\z)"#)
-    static let FETCHER = JSPattern(#"(^|[;&|`(\s"'\/])(curl|wget)(\s|\z)"#)
-    // A shell or interpreter named anywhere, by bare name or path (`/bin/sh`, `env sh`), or a command substitution.
-    static let RUNS_CODE = JSPattern(#"(^|[;&|`(\s"'\/])(sh|bash|zsh|fish|dash|ksh|python[\d.]*|node|deno|bun|perl|ruby|php|osascript|swift|env|command|exec|eval|source|xargs|chmod)(\s|\z)|\$\(|<\(|`|(^|[;&|\s])\.\s"#)
+    static let ASK_PATHS = JSPattern(#"(^|\s|"|'|=|<|>)(\/etc\/|\/usr\/|\/opt\/|\/boot\/|\/var\/|\/Library\/|~\/\.|\$HOME\/\.|~\/Library\/)|(^|[\s\/"'=])\.(config|local|ssh|gnupg|aws|kube|docker|pki|netrc|npmrc)(\/|\s|"|'|\z)"#)
+    // Anything that talks to the network keeps its card: what a download does next cannot be judged from its text.
+    static let FETCHER = JSPattern(#"(^|[;&|`(\s"'\/])(curl|wget|npm\s+exec|pnpm\s+dlx|yarn\s+dlx|bunx)(\s|\z)"#)
 
     /// True when this command keeps its approval card even with "skip routine approvals" on.
     public static func alwaysAsks(_ command: String) -> Bool {
-        if ALWAYS_ASK.test(command) || ALWAYS_ASK_MORE.test(command) || ASK_PATHS.test(command) { return true }
-        if SECRET.test(command) || SECRET_WORD.test(command) { return true }
-        // A download is routine only on its own: fetched and then run in the same command is not.
-        return FETCHER.test(command) && RUNS_CODE.test(command)
+        if ALWAYS_ASK.test(command) || ALWAYS_ASK_MORE.test(command) || ASK_PATHS.test(command) || FETCHER.test(command) { return true }
+        return SECRET.test(command) || SECRET_WORD.test(command)
     }
     // A secret file named anywhere in a command (SECRET above is written for a single path, so it misses `cat .env`).
     static let SECRET_WORD = JSPattern(#"(^|[\s\/"'=<>])(\.ssh|\.gnupg|\.aws|\.netrc|\.env(\.[\w.-]+)?|id_(rsa|dsa|ecdsa|ed25519)[\w.-]*|[\w.-]+\.(key|pem)|credentials(\.[\w.-]+)?|auth\.json)(\s|\/|"|'|;|\z)"#, caseInsensitive: true)
