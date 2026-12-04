@@ -103,11 +103,11 @@ private func clusterReceiveExact(_ connection: NWConnection, count: Int) async t
     return buffer
 }
 
-/// One raw chunk of an ordinary (unencrypted, local) byte stream, up to 64 KiB. nil means the peer closed cleanly.
+/// One raw chunk of an ordinary (unencrypted, local) byte stream, up to 512 KiB. nil means the peer closed cleanly.
 private func clusterReceiveChunk(_ connection: NWConnection) async throws -> Data? {
     try await withCheckedThrowingContinuation { continuation in
         func attempt() {
-            connection.receive(minimumIncompleteLength: 1, maximumLength: 64 * 1024) { data, _, complete, error in
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 512 * 1024) { data, _, complete, error in
                 if let error { continuation.resume(throwing: error) }
                 else if let data, !data.isEmpty { continuation.resume(returning: data) }
                 else if complete { continuation.resume(returning: nil) }

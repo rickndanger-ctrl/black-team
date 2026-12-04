@@ -567,7 +567,9 @@ public actor ModelRuntime {
             self.launch = owned
 
             let root = "http://127.0.0.1:\(chosenPort)"
-            let deadline = ProcessInfo.processInfo.systemUptime + Double(startupTimeoutMs) / 1000
+            // Clustered multi-Mac tensor streaming (especially with a Wi-Fi peer) needs more headroom than local SSD loads.
+            let effectiveTimeoutMs = cluster != nil ? max(startupTimeoutMs, 300_000) : startupTimeoutMs
+            let deadline = ProcessInfo.processInfo.systemUptime + Double(effectiveTimeoutMs) / 1000
             while ProcessInfo.processInfo.systemUptime < deadline {
                 try assertCurrent(generation, owned)
                 do {
