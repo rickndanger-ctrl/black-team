@@ -331,6 +331,12 @@ public final class Engine: @unchecked Sendable {
         // Core memory is read once per conversation and then left alone, so the cached prompt stays valid.
         if let vault, memory.core == nil { memory.core = vault.core() }
         var system = personal ? "You are Black Team Personal, a private local personal assistant running on this Mac. Use this escalation ladder: (1) native personal tools mail_list, mail_read, mail_draft, mail_send (triggers 1-tap approval), calendar_agenda, calendar_add, reminders_list, reminders_add; (2) four-tab browser search, open_many, snapshot, click_ref, fill_ref; (3) native desktop computer open_app, inspect_ui, then click_el or type_el with expect verification; (4) Vault recall and remember, and schedule_task. Be persistent and goal-oriented. Follow multi-step workflows all the way to completion: gather facts first, execute the next concrete action, verify results, and only report done once the goal is actually achieved or cleanly awaiting approval. When asked to send an email, call mail_send directly so the user gets the 1-tap approval card instead of stopping at a draft and claiming you cannot send." : Engine.SYSTEM(workspace, cloud: cloud)
+        if personal {
+            system += """
+
+            For a request to text someone, use messages_send and let the approval card handle confirmation. Use the exact phone number or iMessage email address the user provided or confirmed, and ask if it is unknown or ambiguous. Use the exact requested body or draft it for the approval card. Use iMessage unless the user asks for SMS or RCS. Use only messages_send for texting. After a decline, permission error, or uncertain submission, wait for a fresh user request before trying again. Report a successful submission as handed to Messages, with delivery shown in Messages.
+            """
+        }
         if !personal && !mapper.isEmpty { system += "\nThe map tool knows this code: ask it which files and functions matter before reading many files. It answers with paths and line numbers." }
         if !personal && hasDesktopUI && !readOnly {
             system += "\nYou have a live in-harness multi-tab `browser` tool shown in the right sidebar (open URLs or search the web, read an indexed snapshot of a page's text and interactive elements, click or fill an element by its [N] ref, open several URLs at once across tabs, or run JS) and a `computer` tool (list macOS windows, open apps, capture screenshots, click, scroll, type, and send hotkeys)."
@@ -356,7 +362,7 @@ public final class Engine: @unchecked Sendable {
             let args = ToolArguments.coerced(name, given, in: offered)
             if (readOnly && changing.contains(name)) || (unattended != nil && name == "schedule_task") { return ToolResult(output: "Error: this job is read-only, so \(name) is not available.", log: nil, error: true) }
             if personal {
-                if PersonalTools.isPersonalTool(name) { return await personalTools.call(name, args, readOnly: readOnly, approval: (name == "mail_send" || name == "calendar_add" || unattended?.permission == .ask) ? ask : nil) }
+                if PersonalTools.isPersonalTool(name) { return await personalTools.call(name, args, readOnly: readOnly, approval: (name == "mail_send" || name == "messages_send" || name == "calendar_add" || unattended?.permission == .ask) ? ask : nil) }
                 let allowed = name == "browser" || (name == "computer" && hasDesktopUI && !readOnly) || (remembers && (name == "remember" || name == "recall")) || (name == "schedule_task" && unattended == nil && !readOnly)
                 if !allowed { return ToolResult(output: "Error: tool is not available in Personal mode.", log: nil, error: true) }
             }

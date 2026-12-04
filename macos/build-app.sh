@@ -46,7 +46,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSBonjourServices</key><array><string>_blackteam-rpc._tcp</string></array>
   <key>NSMicrophoneUsageDescription</key><string>Black Team uses your microphone for voice dictation in the chat box.</string>
   <key>NSSpeechRecognitionUsageDescription</key><string>Black Team uses Apple Speech Recognition to transcribe your voice directly into the chat box.</string>
-  <key>NSAppleEventsUsageDescription</key><string>Black Team Personal mode uses macOS Automation to read Mail, Calendar, and Reminders and create email drafts locally on your Mac.</string>
+  <key>NSAppleEventsUsageDescription</key><string>Black Team Personal mode uses macOS Automation to work with Mail, Calendar, and Reminders and send approved texts through Messages on your Mac.</string>
   <key>NSCalendarsFullAccessUsageDescription</key><string>Black Team Personal mode reads your upcoming Calendar events locally on your Mac.</string>
   <key>NSRemindersFullAccessUsageDescription</key><string>Black Team Personal mode reads and adds Reminders locally on your Mac.</string>
 </dict></plist>
@@ -76,7 +76,7 @@ if [[ $MODE == --release ]]; then
   # Sign inside out; the hardened runtime is required for notarization.
   find "$APP/Contents/Resources" -name '*.bundle' -print0 | xargs -0 -I{} codesign --force --timestamp --sign "$IDENTITY" {}
   codesign --force --timestamp --options runtime --sign "$IDENTITY" "$APP/Contents/MacOS/black-team"
-  codesign --force --timestamp --options runtime --sign "$IDENTITY" "$APP"
+  codesign --force --timestamp --options runtime --entitlements Resources/AppleEvents.entitlements --sign "$IDENTITY" "$APP"
   codesign --verify --deep --strict "$APP"
   ZIP="build/Black-Team-${VERSION}-mac-${ARCH}.zip"
   rm -f "$ZIP"

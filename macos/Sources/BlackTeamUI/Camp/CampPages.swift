@@ -40,12 +40,13 @@ struct PluginsPage: View {
     @Environment(\.btTheme) private var theme
     @State private var connectionNote: String?
     @State private var connectingApp: String?
+    @State private var messagesConnected = false
     @State private var axTrusted: Bool = AXIsProcessTrusted()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             WorkCard(label: "PERSONAL CONNECTIONS", title: "Connect your Mac apps") {
-                CardText("Grant one-time macOS permissions so Personal mode can read Mail, Calendar, Reminders, create/send approved emails, and control apps via the native Accessibility UI map.").padding(.bottom, 12)
+                CardText("Grant macOS permissions for Personal mode to work with your Mac apps. Sending email or iMessages requires your approval.").padding(.bottom, 12)
                 VStack(spacing: 8) {
                     connectionRow(title: "Apple Mail", detail: "Read inbox, draft replies & send emails with 1-tap approval", actionLabel: connectingApp == "Mail" ? "Connecting\u{2026}" : "Connect") {
                         connectAutomation(appName: "Mail", probe: "tell application \"Mail\" to return name")
@@ -55,6 +56,14 @@ struct PluginsPage: View {
                     }
                     connectionRow(title: "Reminders", detail: "Read open lists & add reminders locally", actionLabel: connectingApp == "Reminders" ? "Connecting\u{2026}" : "Connect") {
                         connectAutomation(appName: "Reminders", probe: "tell application \"Reminders\" to return name")
+                    }
+                    connectionRow(
+                        title: "Messages",
+                        detail: messagesConnected ? "Ready to send iMessages with your approval" : "Connect your iMessage account to send approved texts",
+                        actionLabel: connectingApp == "Messages" ? "Connecting…" : messagesConnected ? "Check Again" : "Connect",
+                        active: messagesConnected
+                    ) {
+                        connectAutomation(appName: "Messages", probe: PersonalTools.messagesConnectionProbe)
                     }
                     connectionRow(title: "Desktop Control (UI Map)", detail: axTrusted ? "Accessibility enabled \u{2014} ready to inspect and drive any Mac app" : "Required for Clawd-Cursor-style UI map inspection & element clicks", actionLabel: axTrusted ? "Enabled" : "Grant Access", active: axTrusted) {
                         requestAccessibility()
@@ -135,19 +144,30 @@ struct PluginsPage: View {
             process.standardOutput = Pipe()
             process.standardError = errPipe
             var message = "\(appName) connected and ready."
+            var succeeded = false
             do {
                 try process.run()
                 process.waitUntilExit()
-                if process.terminationStatus != 0 {
+                if process.terminationStatus == 0 {
+                    succeeded = true
+                } else {
                     let err = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                    message = err.isEmpty ? "Open System Settings \u{2192} Privacy & Security \u{2192} Automation to allow \(appName)." : "\(appName): \(err)"
+                    if err.contains("MESSAGES_SIGN_IN_REQUIRED") {
+                        message = "Sign in to iMessage in the Messages app on this Mac, then check the connection again."
+                    } else if err.contains("-1743") || err.isEmpty {
+                        message = "Allow \(appName) under Black Team Agent in System Settings \u{2192} Privacy & Security \u{2192} Automation."
+                    } else {
+                        message = "\(appName): \(err)"
+                    }
                 }
             } catch {
                 message = "Could not probe \(appName): \(error.localizedDescription)"
             }
+            let outcome = (succeeded: succeeded, message: message)
             await MainActor.run {
                 connectingApp = nil
-                connectionNote = message
+                connectionNote = outcome.message
+                if appName == "Messages" { messagesConnected = outcome.succeeded }
             }
         }
     }

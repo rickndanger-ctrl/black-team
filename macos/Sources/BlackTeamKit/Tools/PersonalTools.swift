@@ -15,6 +15,11 @@ public struct PersonalTools: Sendable {
         schema("mail_read", "Read a matching Mail message.", ["subject_or_query": string, "mailbox": string], ["subject_or_query"]),
         schema("mail_draft", "Create an email draft for review; never send it.", ["to": string, "subject": string, "body": string], ["to", "subject", "body"]),
         schema("mail_send", "Send email after explicit user approval.", ["to": string, "subject": string, "body": string], ["to", "subject", "body"]),
+        schema("messages_send", "Send one text via Apple Messages after the user approves the exact recipient and body. Enter one phone number or iMessage email address. via defaults to imessage; choose sms or rcs when explicitly requested.", [
+            "to": ["type": "string", "minLength": 1, "maxLength": 254],
+            "body": ["type": "string", "minLength": 1, "maxLength": 7000],
+            "via": ["type": "string", "enum": ["imessage", "sms", "rcs"]]
+        ], ["to", "body"]),
         schema("calendar_add", "Create a calendar event after explicit user approval. Dates must be ISO 8601 with a timezone.", ["title": string, "start_iso": string, "end_iso": string, "calendar_name": string, "notes": string], ["title", "start_iso"]),
         schema("calendar_agenda", "List upcoming calendar events.", ["days": ["type": "integer"]]),
         schema("reminders_list", "List open reminders.", [:]),
@@ -22,7 +27,7 @@ public struct PersonalTools: Sendable {
     ]
     public static let readOnlySchemas = schemas.filter { !isMutating($0["function"]?["name"]?.string ?? "") }
     public static func isPersonalTool(_ name: String) -> Bool { schemas.contains { $0["function"]?["name"]?.string == name } }
-    public static func isMutating(_ name: String) -> Bool { ["mail_draft", "mail_send", "calendar_add", "reminders_add"].contains(name) }
+    public static func isMutating(_ name: String) -> Bool { ["mail_draft", "mail_send", "messages_send", "calendar_add", "reminders_add"].contains(name) }
 
     /// A literal expressed as quoted chunks and character constants; no user text becomes code.
     public static func appleScriptString(_ value: String) -> String {
@@ -45,6 +50,7 @@ public struct PersonalTools: Sendable {
         guard Self.isPersonalTool(name) else { return ToolResult(output: "Error: unknown personal tool.", log: nil, error: true) }
         if readOnly && Self.isMutating(name) { return ToolResult(output: "Error: this job is read-only, so \(name) is not available.", log: nil, error: true) }
         if let refusal = ToolArguments.refusal(name, arguments, in: Self.schemas) { return ToolResult(output: refusal, log: nil, error: true) }
+        if name == "messages_send" { return await Self.sendMessage(arguments, approval: approval, runner: runner) }
         let mandatoryApproval = name == "mail_send" || name == "calendar_add"
         if mandatoryApproval && approval == nil {
             return ToolResult(output: "Error: explicit user approval is required.", log: nil, error: true)
