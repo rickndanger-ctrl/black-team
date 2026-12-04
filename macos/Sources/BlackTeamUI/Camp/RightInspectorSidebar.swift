@@ -199,15 +199,22 @@ struct RightInspectorSidebar: View {
                     else if !inside, !dragging, cursorPushed { NSCursor.pop(); cursorPushed = false }
                 }
                 .gesture(
-                    DragGesture(minimumDistance: 0)
+                    DragGesture(minimumDistance: 0, coordinateSpace: .global)
                         .onChanged { value in
                             if !dragging {
                                 dragging = true
                                 dragStartWidth = model.rightSidebarWidth
                                 if !cursorPushed { NSCursor.resizeLeftRight.push(); cursorPushed = true }
                             }
-                            let proposed = dragStartWidth - value.translation.width
-                            model.rightSidebarWidth = min(max(320, proposed), maxWidth)
+                            let proposed = (dragStartWidth - value.translation.width).rounded()
+                            let clamped = min(max(320, proposed), maxWidth)
+                            if clamped != model.rightSidebarWidth {
+                                var tx = Transaction()
+                                tx.disablesAnimations = true
+                                withTransaction(tx) {
+                                    model.rightSidebarWidth = clamped
+                                }
+                            }
                         }
                         .onEnded { _ in
                             dragging = false
