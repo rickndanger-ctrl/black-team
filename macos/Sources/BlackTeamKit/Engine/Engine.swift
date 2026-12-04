@@ -383,6 +383,7 @@ public final class Engine: @unchecked Sendable {
         var finalText = "", unfinished = "", stuck = ""
         var loopGuard = LoopGuard()
         var reviewing = false, changed = false
+        var syntaxRepairs = 0, verifyRepairs = 0
         do {
             var step = 0
             while true {
@@ -409,7 +410,7 @@ public final class Engine: @unchecked Sendable {
                     unfinished = "I stopped at the time limit for one turn, and the task is not finished. Send \"continue\" and I will pick up from my todo list."; break
                 }
                 let size = max(memory.promptTokens != 0 ? memory.promptTokens + Engine.estimate(Array(memory.messages.dropFirst(memory.counted ?? 0))) : 0, Engine.estimate(memory.messages) + 900)
-                if size > limits.working {
+                if size >= Int(Double(limits.working) * 0.75) {
                     memory.todo = tools.todo
                     // Trimming needs no model call. A summary of the trimmed part is written only for a cloud model, or when the person asks.
                     var written: String?
@@ -514,6 +515,38 @@ public final class Engine: @unchecked Sendable {
                 if let reported { memory.promptTokens = reported; memory.counted = memory.messages.count }
                 if !EText.trim(result.text).isEmpty { finalText = EText.trim(result.text) }
                 if calls.isEmpty {
+                    if !tools.modifiedFiles.isEmpty {
+                        let failures = tools.modifiedFiles.compactMap { path -> String? in
+                            SyntaxCheck.check(path: path).map { "\(PathUtil.relative(workspace, path)): \($0)" }
+                        }
+                        if !failures.isEmpty {
+                            let detail = failures.joined(separator: "\n")
+                            if syntaxRepairs < 2 {
+                                syntaxRepairs += 1
+                                memory.messages.append(["role": "user", "content": .string("Syntax verification failed. Fix the exact errors with edit before finishing:\n" + detail)])
+                                continue
+                            }
+                            finalText = "Verification failed (unverified): " + detail
+                            break
+                        }
+                        let configPath = PathUtil.join(workspace, ".blackteam.json")
+                        if let data = try? Data(contentsOf: URL(fileURLWithPath: configPath)),
+                           let config = try? JSONValue.parse(data), let command = config["verify_cmd"]?.string, !command.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            let verification = await tools.call("run", ["command": .string(command)])
+                            try checkStopped()
+                            if verification.error {
+                                let detail = String(verification.output.suffix(1200))
+                                if verifyRepairs < 2 && verification.log?.contains(" declined") != true {
+                                    verifyRepairs += 1
+                                    let guidance = verifyRepairs == 1 ? "Verification failed — re-read the failing line and fix the exact error." : "Verification failed again — try a materially different, simpler approach."
+                                    memory.messages.append(["role": "user", "content": .string(guidance + "\n" + detail)])
+                                    continue
+                                }
+                                finalText = "Verification failed (unverified): " + detail
+                                break
+                            }
+                        }
+                    }
                     if result.finish == "length" { finalText += "\n\n(The reply reached its length limit. Send \"continue\" for the rest.)"; break }
                     // The model says it is done: when checking is on, one short review turn compares the work with the request (at most twice).
                     if !reviewing, prefs().check, tracker.current.checks < Engine.CHECK_ROUNDS, changed || tools.todo.contains(where: { !$0.done }) {

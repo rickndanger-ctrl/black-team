@@ -286,7 +286,7 @@ final class EngineTests: XCTestCase {
     }
 
     func testTheSystemPromptIsTheLinuxAppsWordForWord() {
-        let expected = "You are Black Team Code, a coding agent running on the user's own computer. Your workspace is /w.\n\nWork with the tools. Never state a result you have not seen in a tool result.\nGive file paths relative to the workspace, such as notes.txt or src/app.js.\nReading is slow on this machine: search before you read, and read only the lines you need.\nKeep your todo list current. As a task grows, older tool output is trimmed from your memory; your todo list and a log of what you did are what remain, and you can read any file again.\nAfter a change, run its check and read the result. When the task is done, reply with a short summary of what changed and what you verified."
+        let expected = "You are Black Team Code, a coding agent running on the user's own computer. Your workspace is /w.\n\nWork with the tools. Never state a result you have not seen in a tool result.\nGive file paths relative to the workspace, such as notes.txt or src/app.js.\nReading is slow on this machine: search before you read, and read only the lines you need.\nKeep your todo list current. As a task grows, older tool output is trimmed from your memory; your todo list and a log of what you did are what remain, and you can read any file again.\nPrefer `edit` for existing files and keep `write` calls concise.\nIf a tool reports [SYNTAX CHECK FAILED], fix it immediately before continuing.\nAfter a change, run its check and read the result. When the task is done, reply with a short summary of what changed and what you verified."
         XCTAssertEqual(Engine.SYSTEM("/w"), expected)
         XCTAssertEqual(Engine.MIN_CONTEXT, 8192)
     }

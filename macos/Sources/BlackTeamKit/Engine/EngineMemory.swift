@@ -84,6 +84,8 @@ extension Engine {
             Give file paths relative to the workspace, such as notes.txt or src/app.js.
             Search before you read, and read only the lines you need.
             Keep your todo list current. As a task grows, older tool output is trimmed from your memory; your todo list and a log of what you did are what remain, and you can read any file again.
+            Prefer `edit` for existing files and keep `write` calls concise.
+            If a tool reports [SYNTAX CHECK FAILED], fix it immediately before continuing.
             After a change, run its check and read the result. When the task is done, reply with a short summary of what changed and what you verified.
             """
         }
@@ -94,6 +96,8 @@ extension Engine {
         Give file paths relative to the workspace, such as notes.txt or src/app.js.
         Reading is slow on this machine: search before you read, and read only the lines you need.
         Keep your todo list current. As a task grows, older tool output is trimmed from your memory; your todo list and a log of what you did are what remain, and you can read any file again.
+        Prefer `edit` for existing files and keep `write` calls concise.
+        If a tool reports [SYNTAX CHECK FAILED], fix it immediately before continuing.
         After a change, run its check and read the result. When the task is done, reply with a short summary of what changed and what you verified.
         """
     }

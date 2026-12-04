@@ -106,6 +106,16 @@ public final class Tools: @unchecked Sendable {
     private let lock = NSLock()
     private var todoItems: [TodoItem] = []
     private var stale = false
+    private var modified: Set<String> = []
+    private var syntaxErrors: [String: String] = [:]
+
+    public var modifiedFiles: [String] { lock.lock(); defer { lock.unlock() }; return modified.sorted() }
+    public var lastSyntaxError: [String: String] { lock.lock(); defer { lock.unlock() }; return syntaxErrors }
+    private func checkModified(_ file: String) -> String {
+        let diagnostic = SyntaxCheck.check(path: file)
+        lock.lock(); modified.insert(file); syntaxErrors[file] = diagnostic; lock.unlock()
+        return diagnostic.map { "\n[SYNTAX CHECK FAILED — fix before finishing]\n\($0)" } ?? ""
+    }
 
     public var todo: [TodoItem] { lock.lock(); defer { lock.unlock() }; return todoItems }
     /// True once this conversation has changed files, so the next map question rebuilds the map.
@@ -343,7 +353,21 @@ public final class Tools: @unchecked Sendable {
             count += 1
             cursor = found.upperBound
         }
-        if count == 0 { throw fail("`old` was not found. Read the lines again and copy them exactly.") }
+        if count == 0 {
+            let target = old.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty } ?? ""
+            func tokens(_ value: String) -> Set<String> { Set(value.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }) }
+            let wanted = tokens(target)
+            let closest = text.components(separatedBy: .newlines).enumerated().compactMap { index, line -> (Int, String, Int)? in
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                guard !trimmed.isEmpty else { return nil }
+                let overlap = wanted.intersection(tokens(trimmed)).count
+                let prefix = zip(target.lowercased(), trimmed.lowercased()).prefix { $0 == $1 }.count
+                let score = overlap * 10 + min(prefix, 30)
+                return score > 0 ? (index + 1, trimmed, score) : nil
+            }.sorted { $0.2 == $1.2 ? $0.0 < $1.0 : $0.2 > $1.2 }.prefix(3)
+            let hints = closest.map { "  L\($0.0): \(String($0.1.prefix(180)))" }.joined(separator: "\n")
+            throw fail("`old` was not found. Read the lines again and copy them exactly." + (hints.isEmpty ? "" : "\nClosest lines in file:\n" + hints))
+        }
         if count > 1 { throw fail("`old` matches \(count) places. Include more surrounding text so it matches once.") }
         var updatedBytes = bytes
         updatedBytes.replaceSubrange(first!, with: Data(next.utf8))
@@ -352,7 +376,7 @@ public final class Tools: @unchecked Sendable {
         let change = try await recordChange(file: file, before: text, after: updated)
         setStale(true)
         let delta = "+\(change.added) \u{2212}\(change.removed) lines"
-        return ToolResult(output: "Edited \(relative(file)) (\(delta)).", log: "edit \(relative(file)) (\(delta))", change: change)
+        return ToolResult(output: "Edited \(relative(file)) (\(delta))." + checkModified(file), log: "edit \(relative(file)) (\(delta))", change: change)
     }
 
     private func write(_ args: [String: JSONValue]) async throws -> ToolResult {
@@ -367,7 +391,7 @@ public final class Tools: @unchecked Sendable {
         let change = try await recordChange(file: file, before: before, after: content)
         setStale(true)
         let bytes = content.utf8.count
-        return ToolResult(output: "\(existed ? "Overwrote" : "Created") \(relative(file)) (\(bytes) bytes).", log: "write \(relative(file)) (\(bytes) bytes)", change: change)
+        return ToolResult(output: "\(existed ? "Overwrote" : "Created") \(relative(file)) (\(bytes) bytes)." + checkModified(file), log: "write \(relative(file)) (\(bytes) bytes)", change: change)
     }
 
     private func run(_ args: [String: JSONValue]) async throws -> ToolResult {
