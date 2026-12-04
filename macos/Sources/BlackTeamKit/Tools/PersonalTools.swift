@@ -13,7 +13,11 @@ public struct PersonalTools: Sendable {
     private static let integer: JSONValue = ["type": "integer"]
     private static let boolean: JSONValue = ["type": "boolean"]
     public static let schemas: [JSONValue] = [
-        schema("mail_list", "List recent Mail messages, newest first. Each row starts with [id N]; pass that id to mail_read or mail_reply. query matches subject and sender; set search_body to also match message text (slower).", ["mailbox": string, "limit": integer, "unread_only": boolean, "query": string, "search_body": boolean]),
+        schema("mail_list", "List recent Mail messages, newest first. Each row starts with [id N]; pass that id to mail_read or mail_reply. query matches subject and sender; set search_body to also match message text (slower).", [
+            "mailbox": string, "limit": integer, "unread_only": boolean, "query": string, "search_body": boolean,
+            "received_after_iso": ["type": "string", "description": "Include mail received at or after this ISO 8601 time with timezone."],
+            "received_before_iso": ["type": "string", "description": "Include mail received before this ISO 8601 time with timezone."]
+        ]),
         schema("mail_read", "Read one Mail message in full. Prefer id from mail_list; otherwise give subject_or_query to read the newest match.", ["id": integer, "subject_or_query": string, "mailbox": string]),
         schema("mail_draft", "Create an email draft for review; never send it. to and cc take one address or several separated by commas.", ["to": string, "cc": string, "subject": string, "body": string], ["to", "subject", "body"]),
         schema("mail_send", "Send a new email after explicit user approval. to and cc take one address or several separated by commas.", ["to": string, "cc": string, "subject": string, "body": string], ["to", "subject", "body"]),
@@ -230,18 +234,44 @@ public struct PersonalTools: Sendable {
         let script: String
         switch name {
         case "mail_list":
+            let iso = ISO8601DateFormatter()
+            let afterValue = arguments["received_after_iso"]?.string
+            let beforeValue = arguments["received_before_iso"]?.string
+            let after = afterValue.flatMap { iso.date(from: $0) }
+            let before = beforeValue.flatMap { iso.date(from: $0) }
+            if (afterValue != nil && after == nil) || (beforeValue != nil && before == nil) {
+                return fail("Mail dates must be ISO 8601 times with a timezone.")
+            }
+            if let after, let before, after >= before {
+                return fail("received_before_iso must be later than received_after_iso.")
+            }
+            var dateSetup: [String] = []
+            var dateChecks: [String] = []
+            if after != nil || before != nil {
+                dateSetup = ["set epochNow to (do shell script \"/bin/date +%s\") as integer", "set mailNow to current date"]
+            }
+            if let after {
+                dateSetup.append("set receivedAfter to mailNow + (\(Int(after.timeIntervalSince1970)) - epochNow)")
+                dateChecks.append("date received of m ≥ receivedAfter")
+            }
+            if let before {
+                dateSetup.append("set receivedBefore to mailNow + (\(Int(before.timeIntervalSince1970)) - epochNow)")
+                dateChecks.append("date received of m < receivedBefore")
+            }
+            let dates = dateChecks.isEmpty ? "" : " and (" + dateChecks.joined(separator: " and ") + ")"
             let limit = max(1, min(25, arguments["limit"]?.int ?? 10))
             let unread = arguments["unread_only"]?.bool == true ? "true" : "false"
             let body = arguments["search_body"]?.bool == true ? "true" : "false"
             script = """
             \(Self.mailLookup)
             \(Self.mailStart)
+            \(dateSetup.joined(separator: "\n"))
             set matchesText to \(literal("query"))
             set outputLines to {}
             tell application "Mail"
                 repeat with boxRef in my boxesFor(\(literal("mailbox", "INBOX")))
                     repeat with m in my newestOf(boxRef, \(Self.scanDepth))
-                        if (\(unread) is false or read status of m is false) then
+                        if (\(unread) is false or read status of m is false)\(dates) then
                             set subjectText to my subjectOf(m)
                             set fromText to (sender of m as text)
                             set hit to (matchesText is "" or subjectText contains matchesText or fromText contains matchesText)

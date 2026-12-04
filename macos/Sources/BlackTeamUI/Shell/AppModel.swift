@@ -238,6 +238,12 @@ public final class AppModel: ObservableObject {
         })
     }
 
+    /// Keep the desktop scheduler running when its windows are closed.
+    public var hasEnabledLocalSchedules: Bool {
+        let state = backend.schedulesSnapshot()
+        return state.schedulerRunning && state.schedules.contains(where: \.enabled)
+    }
+
     /// Ends the model server and every process Black Team started. Called when the app quits.
     public func shutdown() async {
         loops.forEach { $0.cancel() }
