@@ -83,7 +83,7 @@ struct ConversationLog: View {
                 ForEach(Array(messages.enumerated()), id: \.element.id) { index, message in
                     let live = activity.map { $0.messageId == nil ? index == messages.count - 1 : $0.messageId == message.id } ?? false
                     MessageView(message: message, fallbackModel: model.modelName, glowing: live && activity?.glowing == true,
-                                liveLabel: live && activity?.messageId == message.id ? activity?.label : nil, busy: busy,
+                                liveActivity: live && activity?.messageId == message.id ? activity : nil, busy: busy,
                                 canRemember: model.status?.memory == true && !(model.thread?["privacy"]?.string == "cloud"), canRetry: index == messages.count - 1 && !busy,
                                 cloud: model.thread?["privacy"]?.string == "cloud", model: model, threadId: model.threadId)
                         .equatable()
@@ -91,18 +91,9 @@ struct ConversationLog: View {
                 }
             }
             if let activity, activity.messageId == nil {
-                HStack(spacing: 12) {
-                    AgentAvatar(state: activity.glowing ? .working : .idle, diameter: 30)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("BLACK TEAM / \(model.modelName.uppercased())").font(BTFont.mono(10)).tracking(0.6).foregroundStyle(theme.ink2)
-                        Text(activity.label).font(BTFont.mono(10)).foregroundStyle(activity.phase == .approval ? theme.warn : theme.muted)
-                    }
-                }
-                .padding(.horizontal, 23).padding(.vertical, 21).frame(maxWidth: .infinity, minHeight: 76, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: Theme.radiusLg, style: .continuous).fill(theme.surface))
-                .overlay(RoundedRectangle(cornerRadius: Theme.radiusLg, style: .continuous).inset(by: 0.5).stroke(theme.line, lineWidth: 1))
-                .padding(.vertical, 6)
-                .accessibilityElement(children: .combine)
+                ShadowThinkingStatus(activity: activity, seed: model.threadId ?? "live")
+                    .padding(.vertical, 12)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
             Color.clear.frame(height: 1).id("end")
         }
@@ -119,7 +110,7 @@ struct ChatEmpty: View {
     var body: some View {
         let code = model.currentKind == .agent
         VStack(spacing: 0) {
-            BrandEmblem(size: 48, cornerRadius: 12).padding(.bottom, 16)
+            BlackTeamMascot(size: 68, animated: false).padding(.bottom, 14)
             Text(code ? "Ready to work." : "How can I help?").font(BTFont.body(22, .medium)).tracking(-0.4).foregroundStyle(theme.ink)
                 .btLines(22, 1.4)
         }

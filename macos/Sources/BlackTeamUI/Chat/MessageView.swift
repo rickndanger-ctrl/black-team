@@ -7,7 +7,7 @@ struct MessageView: View, Equatable {
     let message: ChatMessage
     let fallbackModel: String
     let glowing: Bool
-    let liveLabel: String?
+    let liveActivity: ResponseActivity?
     let busy: Bool
     let canRemember: Bool
     let canRetry: Bool
@@ -17,7 +17,7 @@ struct MessageView: View, Equatable {
     var threadId: String?
 
     static func == (a: MessageView, b: MessageView) -> Bool {
-        a.message == b.message && a.fallbackModel == b.fallbackModel && a.glowing == b.glowing && a.liveLabel == b.liveLabel
+        a.message == b.message && a.fallbackModel == b.fallbackModel && a.glowing == b.glowing && a.liveActivity == b.liveActivity
             && a.busy == b.busy && a.canRemember == b.canRemember && a.canRetry == b.canRetry && a.threadId == b.threadId && a.cloud == b.cloud
     }
 
@@ -64,16 +64,13 @@ struct MessageView: View, Equatable {
                 }
                 .padding(.bottom, 14)
             }
-            if message.state == "writing", let liveLabel {
-                HStack(spacing: 8) {
-                    Circle().fill(theme.muted).frame(width: 6, height: 6)
-                    Text(liveLabel).font(BTFont.mono(10)).foregroundStyle(theme.muted)
-                }
-                .padding(.bottom, 8)
+            if message.state == "writing", let liveActivity {
+                ShadowThinkingStatus(activity: liveActivity, seed: message.id)
+                    .padding(.bottom, message.content.isEmpty ? 0 : 10)
             }
             if !message.content.isEmpty {
                 MarkdownView(message.content)
-            } else {
+            } else if !(message.state == "writing" && liveActivity != nil) {
                 Text(message.state == "writing" ? "\u{2026}" : "No response text.")
                     .btBody(13, 1.8, theme.ink).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
