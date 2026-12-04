@@ -206,21 +206,31 @@ struct InstantClusterPanel: View {
         let selected = cluster.selectedPeerIds.contains(peer.nodeId)
         let trusted = cluster.snapshot.trustedNodeIds.contains(peer.nodeId)
         let active = cluster.snapshot.activePeers.contains(where: { $0.nodeId == peer.nodeId })
-        return HStack(spacing: 12) {
-            BTCheckMark(on: selected || active).onTapGesture {
-                if cluster.snapshot.role == .host { return }
-                if selected { cluster.selectedPeerIds.remove(peer.nodeId) } else { cluster.selectedPeerIds.insert(peer.nodeId) }
+        let hosting = cluster.snapshot.role == .host
+        return Button {
+            if selected { cluster.selectedPeerIds.remove(peer.nodeId) }
+            else { cluster.selectedPeerIds.insert(peer.nodeId) }
+        } label: {
+            HStack(spacing: 12) {
+                BTCheckMark(on: selected || active)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(peer.name).font(BTFont.body(13, .medium)).foregroundStyle(theme.ink)
+                    Text("\(peer.chip) \u{00B7} \(peer.safeLendMB / 1024) GB safe to lend").font(BTFont.mono(10.5)).foregroundStyle(theme.muted)
+                }
+                Spacer()
+                BTStatusPill(text: linkLabel(peer.linkType), kind: .neutral, compact: true)
+                if active { BTStatusPill(text: "CONNECTED", kind: .ok, compact: true) }
+                else if trusted { BTStatusPill(text: "TRUSTED", kind: .ok, compact: true) }
             }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(peer.name).font(BTFont.body(13, .medium)).foregroundStyle(theme.ink)
-                Text("\(peer.chip) \u{00B7} \(peer.safeLendMB / 1024) GB safe to lend").font(BTFont.mono(10.5)).foregroundStyle(theme.muted)
-            }
-            Spacer()
-            BTStatusPill(text: linkLabel(peer.linkType), kind: .neutral, compact: true)
-            if active { BTStatusPill(text: "CONNECTED", kind: .ok, compact: true) }
-            else if trusted { BTStatusPill(text: "TRUSTED", kind: .ok, compact: true) }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
         }
-        .padding(.vertical, 8)
+        .buttonStyle(.plain)
+        .disabled(cluster.busy || hosting)
+        .accessibilityLabel(hosting ? peer.name : "\(selected ? "Deselect" : "Select") \(peer.name)")
+        .accessibilityValue(active ? "Connected" : trusted ? "Trusted" : "")
+        .accessibilityAddTraits(selected || active ? .isSelected : [])
     }
 
     private func linkLabel(_ link: ClusterPeer.LinkType) -> String {
