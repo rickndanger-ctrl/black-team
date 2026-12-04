@@ -92,6 +92,20 @@ public final class Tools: @unchecked Sendable {
     /// The tool list sent to the model: a JSON array of `{type: "function", function: {name, description, parameters}}`.
     public static let SCHEMAS: JSONValue = .array(schemaList)
 
+    // The in-harness browser (sandboxed to the Right Inspector Sidebar's own WKWebView, never the system) and native
+    // desktop control. Offered separately from SCHEMAS/call so a model that only knows the file tools is unaffected.
+    public static let BROWSER_SCHEMA: JSONValue = entry("browser", "Drive the in-harness Browser tab: open a page, read its text and links, click, type, or run script. Sandboxed to that one web view.",
+        param(["action": ["type": "string", "enum": ["open", "read", "click", "type", "eval"]], "url": ["type": "string"], "selector": ["type": "string", "description": "CSS selector"], "text": ["type": "string"], "script": ["type": "string"]], ["action"]))
+    public static let COMPUTER_SCHEMA: JSONValue = entry("computer", "Control this Mac's screen, mouse and keyboard: list windows, open an app, take a screenshot, click, scroll, type or send a hotkey. Clicking, typing and hotkeys need Accessibility permission and the user's approval.",
+        param(["action": ["type": "string", "enum": ["list_windows", "open_app", "screenshot", "click", "double_click", "right_click", "scroll", "type", "hotkey"]],
+               "name": ["type": "string", "description": "App name, for open_app"], "x": ["type": "number"], "y": ["type": "number"],
+               "dx": ["type": "number", "description": "Scroll delta x"], "dy": ["type": "number", "description": "Scroll delta y"],
+               "text": ["type": "string", "description": "Text to type"], "keys": ["type": "array", "items": ["type": "string"], "description": "e.g. [\"cmd\",\"c\"]"]], ["action"]))
+    /// `browser` and `computer`, kept out of `SCHEMAS` so the existing tool list is unchanged for every model that does not ask for them.
+    public static let DESKTOP_SCHEMAS: [JSONValue] = [BROWSER_SCHEMA, COMPUTER_SCHEMA]
+    /// The actions of `computer` that touch the mouse or keyboard and so wait for the user's approval, like `run`.
+    private static let computerRisky: Set<String> = ["click", "double_click", "right_click", "scroll", "type", "hotkey"]
+
     // MARK: State
 
     private let root: String, home: String, denied: [String]
@@ -475,6 +489,61 @@ public final class Tools: @unchecked Sendable {
         let name = PathUtil.basename(file)
         let artifact = ToolArtifact(id: id, name: name, size: Int(info.size), sha256: sha256Hex(try PathUtil.readData(dest)))
         return ToolResult(output: "Attached \(artifact.name) (\(artifact.size) bytes) to the conversation.", log: "publish \(relative(file))", artifact: artifact)
+    }
+
+    // MARK: Desktop (browser + computer)
+
+    /// Runs `browser` or `computer`. Kept apart from `call` so the two have their own schemas and approval rule:
+    /// every `browser` action and `computer`'s `list_windows`/`open_app`/`screenshot` run at once; the rest of
+    /// `computer` (mouse/keyboard) asks first, the same way a risky shell command does.
+    public func callDesktop(_ name: String, _ args: JSONValue? = nil) async -> ToolResult {
+        guard let schema = Tools.DESKTOP_SCHEMAS.first(where: { $0["function"]?["name"]?.string == name }) else {
+            return ToolResult(output: "Unknown tool \(name). Tools: browser, computer.", log: nil, error: true)
+        }
+        if let problem = ToolArguments.refusal(name, args ?? [:], schema: schema) { return ToolResult(output: problem, log: nil, error: true) }
+        let arguments = args?.object ?? [:]
+        let action = arguments["action"]?.string ?? ""
+        if name == "browser" { return await browserTool(action, arguments) }
+        return await computerTool(action, arguments)
+    }
+
+    private func browserTool(_ action: String, _ args: [String: JSONValue]) async -> ToolResult {
+        let command = BrowserCommand(action: action, url: args["url"]?.string, selector: args["selector"]?.string, text: args["text"]?.string, script: args["script"]?.string)
+        do {
+            let output = try await BrowserBridge.shared.run(command)
+            return ToolResult(output: output, log: "browser \(action)")
+        } catch {
+            let message = (error as? BlackTeamError)?.message ?? error.localizedDescription
+            return ToolResult(output: "Error: \(message)", log: "browser \(action) failed", error: true)
+        }
+    }
+
+    private func computerTool(_ action: String, _ args: [String: JSONValue]) async -> ToolResult {
+        if Tools.computerRisky.contains(action) {
+            let choice = await ask(ApprovalRequest(command: "computer \(action)", description: "Let the model control your mouse and keyboard?"))
+            guard choice == "once" else {
+                return ToolResult(output: "\(owner) declined this. Do not retry it; continue another way or ask.", log: "computer \(action) declined", error: true)
+            }
+        }
+        let x = args["x"]?.double ?? 0, y = args["y"]?.double ?? 0
+        switch action {
+        case "list_windows": return ToolResult(output: ComputerUse.listWindows(), log: "computer list_windows")
+        case "open_app":
+            guard let appName = args["name"]?.string, !appName.isEmpty else { return ToolResult(output: "Give an app name.", log: nil, error: true) }
+            return ToolResult(output: await ComputerUse.openApp(appName), log: "computer open_app \(appName)")
+        case "screenshot": return ToolResult(output: ComputerUse.screenshot(), log: "computer screenshot")
+        case "click": return ToolResult(output: ComputerUse.click(x: x, y: y), log: "computer click")
+        case "double_click": return ToolResult(output: ComputerUse.doubleClick(x: x, y: y), log: "computer double_click")
+        case "right_click": return ToolResult(output: ComputerUse.rightClick(x: x, y: y), log: "computer right_click")
+        case "scroll": return ToolResult(output: ComputerUse.scroll(deltaX: args["dx"]?.double ?? 0, deltaY: args["dy"]?.double ?? 0), log: "computer scroll")
+        case "type":
+            guard let text = args["text"]?.string else { return ToolResult(output: "Give text to type.", log: nil, error: true) }
+            return ToolResult(output: ComputerUse.type(text), log: "computer type")
+        case "hotkey":
+            guard let keys = args["keys"]?.array?.compactMap(\.string), !keys.isEmpty else { return ToolResult(output: "Give a list of keys.", log: nil, error: true) }
+            return ToolResult(output: ComputerUse.hotkey(keys), log: "computer hotkey \(keys.joined(separator: "+"))")
+        default: return ToolResult(output: "Unknown computer action \(action).", log: nil, error: true)
+        }
     }
 
     // MARK: Processes

@@ -106,6 +106,8 @@ public final class AppModel: ObservableObject {
     @Published var showHelp = false
     @Published var sidebarVisible = true
     @Published var rightSidebarVisible = false
+    /// The Right Inspector Sidebar's width, dragged from its left-edge sash; clamped in `RightInspectorSidebar`.
+    @Published var rightSidebarWidth: CGFloat = 420
     @Published var inspectorTab: InspectorTab = .code
     let inspectorBrowser = InspectorBrowserModel()
     @Published var selectedHarness = "chat"
@@ -165,7 +167,24 @@ public final class AppModel: ObservableObject {
         if live {
             start()
             startCluster(backend)
+            wireBrowserBridge()
         }
+    }
+
+    /// Lets BlackTeamKit's `browser` tool drive the Right Inspector Sidebar's own WKWebView, through
+    /// `InspectorBrowserModel`, without BlackTeamKit ever importing WebKit.
+    private func wireBrowserBridge() {
+        BrowserBridge.shared.handler = { [weak self] command in
+            guard let self else { return "The app is not available." }
+            return try await self.runBrowserCommand(command)
+        }
+    }
+
+    /// Opens the Browser tab, then runs one `BrowserCommand` against its WKWebView.
+    func runBrowserCommand(_ command: BrowserCommand) async throws -> String {
+        rightSidebarVisible = true
+        inspectorTab = .browser
+        return try await inspectorBrowser.runBrowserCommand(command)
     }
 
     /// Wires Instant Cluster's live orchestrator in, once there is a real runtime to control.

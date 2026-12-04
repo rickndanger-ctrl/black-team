@@ -313,10 +313,19 @@ public final class Engine: @unchecked Sendable {
         // Skills, like the vault, are not used in a conversation that is sent to a cloud service.
         let skills = cloudThread ? nil : skillStore
         if skills != nil { schemas += SkillTools.schemas.filter { !(readOnly && changing.contains($0["function"]?["name"]?.string ?? "")) } }
+        let hasDesktopUI = BrowserBridge.shared.handler != nil
+        if hasDesktopUI && !readOnly {
+            schemas += Tools.DESKTOP_SCHEMAS
+        } else if hasDesktopUI {
+            schemas.append(Tools.BROWSER_SCHEMA)
+        }
         // Core memory is read once per conversation and then left alone, so the cached prompt stays valid.
         if let vault, memory.core == nil { memory.core = vault.core() }
         var system = Engine.SYSTEM(workspace, cloud: cloud)
         if !mapper.isEmpty { system += "\nThe map tool knows this code: ask it which files and functions matter before reading many files. It answers with paths and line numbers." }
+        if hasDesktopUI {
+            system += "\nYou have a live in-harness `browser` tool shown in the right sidebar (open URLs, read page text and links, click elements, type into inputs, or run JS) and a `computer` tool (list macOS windows, open apps, capture screenshots, click, scroll, type, and send hotkeys)."
+        }
         if remembers {
             system += "\nYou have a memory that lasts across conversations. Use recall when a task refers to earlier work or to the user's preferences, and remember to save a lasting fact once you have verified it."
             if let core = memory.core, !core.isEmpty { system += "\n\nWhat you already know about the user:\n\(core)" }
@@ -335,6 +344,7 @@ public final class Engine: @unchecked Sendable {
                 return ToolResult(output: reply.text, log: "\(name) \(EText.prefix(args["member"]?.string ?? "", 40))", error: reply.isError)
             }
             if let skills, SkillTools.names.contains(name) { return await SkillRunner.call(name, args, store: skills, workspace: workspace, limit: resultLimit.value, ask: ask) }
+            if name == "browser" || name == "computer" { return await tools.callDesktop(name, args) }
             if vault != nil, name == "remember" || name == "recall", let refusal = ToolArguments.refusal(name, args, in: MEMORY_TOOLS.array ?? []) {
                 return ToolResult(output: refusal, log: nil, error: true)
             }

@@ -35,7 +35,7 @@ struct CampMain: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         if model.rightSidebarVisible {
                             RightInspectorSidebar(model: model)
-                                .frame(width: 380)
+                                .frame(width: model.rightSidebarWidth)
                                 .transition(.move(edge: .trailing).combined(with: .opacity))
                         }
                     }

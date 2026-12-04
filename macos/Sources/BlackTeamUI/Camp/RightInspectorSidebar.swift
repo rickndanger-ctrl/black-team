@@ -28,13 +28,144 @@ final class InspectorBrowserModel: ObservableObject {
     func goBack() { webView?.goBack() }
     func goForward() { webView?.goForward() }
     func reload() { webView?.reload() }
+
+    /// Runs one `BrowserCommand` from the model's `browser` tool against this tab's WKWebView.
+    func runBrowserCommand(_ command: BrowserCommand) async throws -> String {
+        switch command.action {
+        case "open":
+            guard let url = command.url, !url.isEmpty else { return "Give a url to open." }
+            load(url)
+            await waitForLoad()
+            return try await describePage()
+        case "read":
+            return try await describePage()
+        case "click":
+            return try await evalClick(selector: command.selector, text: command.text)
+        case "type":
+            return try await evalType(selector: command.selector, text: command.text)
+        case "eval":
+            guard let script = command.script, !script.isEmpty else { return "Give a script to run." }
+            return try await evalScript(script)
+        default:
+            return "Unknown browser action \(command.action). Use open, read, click, type or eval."
+        }
+    }
+
+    /// Polls `isLoading` up to 10s. The web view has no awaitable "load finished" of its own here, so this is
+    /// the simplest correct wait that does not require adding a second navigation delegate.
+    private func waitForLoad() async {
+        guard let webView else { return }
+        let deadline = Date().addingTimeInterval(10)
+        while webView.isLoading, Date() < deadline {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+    }
+
+    private static func jsString(_ text: String) -> String {
+        text.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "'", with: "\\'")
+            .replacingOccurrences(of: "\n", with: "\\n")
+    }
+
+    private func describePage() async throws -> String {
+        guard let webView else { return "The Browser tab is not open." }
+        let script = """
+        (function() {
+          var links = Array.from(document.querySelectorAll('a,button')).slice(0, 40).map(function(el, i) {
+            var t = (el.innerText || el.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 60);
+            return (i + 1) + '. ' + (t || '(no text)');
+          }).join('\\n');
+          return JSON.stringify({
+            title: document.title || '',
+            url: location.href,
+            text: (document.body ? document.body.innerText : '').slice(0, 8000),
+            links: links
+          });
+        })();
+        """
+        guard let raw = try await webView.evaluateJavaScript(script) as? String,
+              let data = raw.data(using: .utf8),
+              let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: String] else {
+            return "Could not read the page."
+        }
+        let title = parsed["title"] ?? "", url = parsed["url"] ?? "", text = parsed["text"] ?? "", links = parsed["links"] ?? ""
+        return "Title: \(title)\nURL: \(url)\n\nText:\n\(text)\n\nClickable (a, button):\n\(links.isEmpty ? "(none)" : links)"
+    }
+
+    private func evalClick(selector: String?, text: String?) async throws -> String {
+        guard let webView else { return "The Browser tab is not open." }
+        let sel = Self.jsString(selector ?? ""), needle = Self.jsString((text ?? "").lowercased())
+        let script = """
+        (function() {
+          var el = null;
+          var sel = '\(sel)';
+          if (sel) { try { el = document.querySelector(sel); } catch (e) { el = null; } }
+          if (!el) {
+            var needle = '\(needle)';
+            if (needle) {
+              el = Array.from(document.querySelectorAll('a,button')).find(function(e) {
+                return (e.innerText || e.textContent || '').trim().toLowerCase().indexOf(needle) !== -1;
+              }) || null;
+            }
+          }
+          if (!el) return 'No matching element found.';
+          el.click();
+          var label = (el.innerText || el.textContent || '').trim().slice(0, 60);
+          return 'Clicked ' + el.tagName.toLowerCase() + (label ? (': ' + label) : '') + '.';
+        })();
+        """
+        let result = try await webView.evaluateJavaScript(script)
+        return (result as? String) ?? "Click attempted."
+    }
+
+    /// Focuses the matched element, sets its value, and dispatches `input`/`change`. The task's `BrowserCommand`
+    /// has no explicit submit flag, so this does not try to guess a form submission; the model can follow up
+    /// with a `click` on the submit button, or an `eval` that calls `form.submit()`, when one is needed.
+    private func evalType(selector: String?, text: String?) async throws -> String {
+        guard let webView else { return "The Browser tab is not open." }
+        guard let selector, !selector.isEmpty else { return "Give a selector to type into." }
+        let sel = Self.jsString(selector), value = Self.jsString(text ?? "")
+        let script = """
+        (function() {
+          var el = null;
+          try { el = document.querySelector('\(sel)'); } catch (e) { el = null; }
+          if (!el) return 'No matching element found.';
+          el.focus();
+          el.value = '\(value)';
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+          return 'Typed into ' + el.tagName.toLowerCase() + '.';
+        })();
+        """
+        let result = try await webView.evaluateJavaScript(script)
+        return (result as? String) ?? "Type attempted."
+    }
+
+    private func evalScript(_ script: String) async throws -> String {
+        guard let webView else { return "The Browser tab is not open." }
+        let result = try await webView.evaluateJavaScript(script)
+        if let dict = result as? [String: Any], let data = try? JSONSerialization.data(withJSONObject: dict), let text = String(data: data, encoding: .utf8) { return text }
+        if let list = result as? [Any], let data = try? JSONSerialization.data(withJSONObject: list), let text = String(data: data, encoding: .utf8) { return text }
+        return String(describing: result)
+    }
 }
 
 /// The collapsible right inspector: a context meter, a Live Code / Browser switcher, and the matching tab body.
-/// Docked on the right of the chat column at a fixed 380pt width.
+/// Docked on the right of the chat column; its width is dragged from the sash on its left edge.
 struct RightInspectorSidebar: View {
     @ObservedObject var model: AppModel
     @Environment(\.btTheme) private var theme
+    @State private var hoveringSash = false
+    @State private var dragging = false
+    @State private var dragStartWidth: CGFloat = 0
+    @State private var cursorPushed = false
+
+    private var sashHighlighted: Bool { hoveringSash || dragging }
+
+    private var maxWidth: CGFloat {
+        let windowWidth = NSApp.keyWindow?.frame.width ?? 1200
+        return max(520, min(980, windowWidth * 0.72))
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -55,7 +186,35 @@ struct RightInspectorSidebar: View {
         }
         .frame(maxHeight: .infinity, alignment: .top)
         .background(theme.sidebar)
-        .overlay(alignment: .leading) { Rectangle().fill(theme.line).frame(width: 1) }
+        .overlay(alignment: .leading) {
+            Rectangle().fill(sashHighlighted ? theme.accent : theme.line).frame(width: 1)
+                .animation(dragging ? nil : .easeOut(duration: 0.12), value: sashHighlighted)
+        }
+        .overlay(alignment: .leading) {
+            Rectangle().fill(Color.clear).frame(width: 8)
+                .contentShape(Rectangle())
+                .onHover { inside in
+                    hoveringSash = inside
+                    if inside, !cursorPushed { NSCursor.resizeLeftRight.push(); cursorPushed = true }
+                    else if !inside, !dragging, cursorPushed { NSCursor.pop(); cursorPushed = false }
+                }
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            if !dragging {
+                                dragging = true
+                                dragStartWidth = model.rightSidebarWidth
+                                if !cursorPushed { NSCursor.resizeLeftRight.push(); cursorPushed = true }
+                            }
+                            let proposed = dragStartWidth - value.translation.width
+                            model.rightSidebarWidth = min(max(320, proposed), maxWidth)
+                        }
+                        .onEnded { _ in
+                            dragging = false
+                            if !hoveringSash, cursorPushed { NSCursor.pop(); cursorPushed = false }
+                        }
+                )
+        }
     }
 }
 
