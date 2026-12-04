@@ -19,6 +19,9 @@ enum ShadowThinkingCatalog {
         "Working off the grid\u{2026}",
         "Slipping logic through the back door\u{2026}",
         "Plotting in warm silence\u{2026}",
+        "Skipping through the shadows\u{2026}",
+        "Dippin\u{2019} through the darkness\u{2026}",
+        "Bouncing beyond the boundaries\u{2026}",
     ]
 
     /// Stable starting offset derived from a message/thread seed so consecutive turns open on different lines.
@@ -408,32 +411,9 @@ struct ShadowThinkingStatus: View {
                     let elapsed = max(0, context.date.timeIntervalSince(startedAt))
                     let step = Int(elapsed / 3.2)
                     let phrase = ShadowThinkingCatalog.phrase(at: step, seed: seed)
-                    // Smooth traveling shimmer wave sweeping left-to-right across the text every ~1.8s
-                    let waveProgress = (elapsed.truncatingRemainder(dividingBy: 1.85)) / 1.85
-                    let center = -0.35 + waveProgress * 1.7
-                    let baseColor = theme.accent.opacity(0.42)
-                    let peakColor = theme.isDark ? Color(red: 0.99, green: 0.92, blue: 0.84) : theme.accent
-                    Text(phrase)
-                        .font(BTFont.mono(11.5, .medium))
-                        .foregroundStyle(baseColor)
-                        .overlay {
-                            GeometryReader { geo in
-                                LinearGradient(
-                                    stops: [
-                                        .init(color: .clear, location: max(0, center - 0.24)),
-                                        .init(color: peakColor, location: min(1, max(0, center))),
-                                        .init(color: .clear, location: min(1, center + 0.24)),
-                                    ],
-                                    startPoint: .leading,
-                                    endPoint: .trailing
-                                )
-                                .frame(width: geo.size.width, height: geo.size.height)
-                            }
-                            .mask(
-                                Text(phrase)
-                                    .font(BTFont.mono(11.5, .medium))
-                            )
-                        }
+                    // Physical letter-by-letter ripple wave across the words, followed by three hopping periods (doot-doot-doot!)
+                    let cleanBase = phrase.hasSuffix("\u{2026}") ? String(phrase.dropLast()) : phrase
+                    WaveBouncingPhrase(baseText: cleanBase, elapsed: elapsed)
                         .id(phrase)
                         .transition(.opacity)
                         .animation(.easeInOut(duration: 0.28), value: phrase)
@@ -446,6 +426,48 @@ struct ShadowThinkingStatus: View {
         }
         .accessibilityElement(children: .combine)
         .accessibilityLabel(usesWittyStatus ? ShadowThinkingCatalog.phrase(at: 0, seed: seed) : activity.label)
+    }
+}
+
+/// Draws a phrase where a soft physical wave ripples across the letters left-to-right,
+/// followed by three trailing periods hopping in sequence (`doot-doot-doot`).
+private struct WaveBouncingPhrase: View {
+    let baseText: String
+    let elapsed: TimeInterval
+    @Environment(\.btTheme) private var theme
+
+    var body: some View {
+        let chars = Array(baseText)
+        let totalUnits = Double(chars.count + 3)
+        // One full wave travels across the phrase + 3 hopping dots every ~2.2s, with a tiny breather at the end.
+        let cycle = elapsed.truncatingRemainder(dividingBy: 2.4)
+        let wavePos = (cycle / 2.0) * (totalUnits + 4.0) - 2.0
+        let baseColor = theme.accent.opacity(0.55)
+        let peakColor = theme.isDark
+            ? Color(red: 1.0, green: 0.78, blue: 0.52)
+            : Color(red: 0.88, green: 0.42, blue: 0.14)
+
+        HStack(spacing: 0) {
+            ForEach(chars.indices, id: \.self) { i in
+                let dist = abs(Double(i) - wavePos)
+                let crest = max(0.0, 1.0 - dist / 2.6)
+                let lift = -CGFloat(sin(crest * .pi * 0.5)) * 2.6
+                Text(String(chars[i]))
+                    .font(BTFont.mono(11.5, .medium))
+                    .foregroundStyle(crest > 0.35 ? peakColor : baseColor)
+                    .offset(y: lift)
+            }
+            ForEach(0..<3, id: \.self) { d in
+                let idx = Double(chars.count + d)
+                let dist = abs(idx - wavePos)
+                let crest = max(0.0, 1.0 - dist / 1.45)
+                let hop = -CGFloat(sin(crest * .pi * 0.5)) * 4.2
+                Text(".")
+                    .font(BTFont.mono(12.5, .semibold))
+                    .foregroundStyle(crest > 0.2 ? peakColor : baseColor)
+                    .offset(y: hop)
+            }
+        }
     }
 }
 
