@@ -110,18 +110,24 @@ struct WorkLogView: View {
     let events: [ToolEvent]
     var open = false
     @State private var shown = false
+    @State private var hover = false
     @Environment(\.btTheme) private var theme
 
     var body: some View {
+        let count = events.filter { $0.type == "tool_use" }.count
+        let tint = hover ? theme.muted : theme.faint
         VStack(alignment: .leading, spacing: 0) {
             Button { shown.toggle() } label: {
-                HStack(spacing: 6) {
-                    Triangle().fill(theme.ink2).frame(width: 7, height: 8).rotationEffect(.degrees(shown || open ? 90 : 0))
-                    Text("\(events.filter { $0.type == "tool_use" }.count) tool actions \u{00B7} View work").font(BTFont.body(12)).foregroundStyle(theme.ink2).underline(true, color: theme.ink2)
+                HStack(spacing: 5) {
+                    Triangle().fill(tint).frame(width: 5.5, height: 6.5).rotationEffect(.degrees(shown || open ? 90 : 0))
+                    Text("\(count) tool action\(count == 1 ? "" : "s") \u{00B7} View work")
+                        .font(BTFont.mono(10.5))
+                        .foregroundStyle(tint)
                     Spacer(minLength: 0)
                 }
-                .frame(height: 20.4).contentShape(Rectangle())
+                .frame(height: 18).contentShape(Rectangle())
             }
+            .onHover { hover = $0 }
             .buttonStyle(.plain)
             .accessibilityLabel("\(events.filter { $0.type == "tool_use" }.count) tool actions, View work")
             if shown || open {

@@ -38,7 +38,7 @@ struct CommandMain: View {
                        title: overview ? "Command center" : "System diagnostics",
                        line: overview ? "Your models. Your workspace. Your control." : "Check what is running and find the cause of a startup error.")
             Spacer(minLength: 0)
-            DailyPill(text: model.pillText, live: model.activeCard?.state == "ready")
+            DailyPill(text: model.pillText, live: model.activeCard?.state == "ready", starting: model.activeCard?.state == "starting")
         }
         .padding(.bottom, 28)
     }
@@ -205,12 +205,20 @@ struct ModelCard: View {
                 Spacer(minLength: 0)
                 if card.cloud {
                     CloudTag()
+                } else if card.state == "starting" {
+                    HStack(spacing: 5) {
+                        WarmPulsingDot(size: 5)
+                        WarmWaveText(text: "Starting", font: BTFont.mono(9, .medium), tracking: 0.54)
+                    }
+                    .padding(.horizontal, 8).padding(.vertical, 5)
+                    .background(RoundedRectangle(cornerRadius: 3).fill(theme.field))
+                    .overlay(RoundedRectangle(cornerRadius: 3).inset(by: 0.5).stroke(theme.accent.opacity(0.45), lineWidth: 1))
                 } else {
-                    Text(card.state == "ready" ? "Ready" : card.state == "starting" ? "Starting" : card.state == "error" ? "Error" : "Off")
-                        .font(BTFont.mono(9)).tracking(0.54).foregroundStyle(card.state == "ready" ? theme.ok : theme.muted)
+                    Text(card.state == "ready" ? "Ready" : card.state == "error" ? "Error" : "Off")
+                        .font(BTFont.mono(9)).tracking(0.54).foregroundStyle(card.state == "ready" ? theme.ink : theme.muted)
                         .padding(.horizontal, 8).padding(.vertical, 5)
-                        .background(RoundedRectangle(cornerRadius: 3).fill(card.state == "ready" ? theme.okBg : .clear))
-                        .overlay(RoundedRectangle(cornerRadius: 3).inset(by: 0.5).stroke(card.state == "ready" ? theme.okLine : theme.line2, lineWidth: 1))
+                        .background(RoundedRectangle(cornerRadius: 3).fill(card.state == "ready" ? theme.field : .clear))
+                        .overlay(RoundedRectangle(cornerRadius: 3).inset(by: 0.5).stroke(card.state == "ready" ? theme.accent.opacity(0.45) : theme.line2, lineWidth: 1))
                 }
                 ZStack {
                     Circle().fill(chosen ? theme.accent : .clear)
@@ -250,7 +258,12 @@ struct ServerRow: View {
                     IconView(.power, size: 17).foregroundStyle(theme.muted).frame(width: 17)
                     VStack(alignment: .leading, spacing: 0) {
                         Text("\(card.name) server").font(BTFont.body(12, .semibold)).foregroundStyle(theme.ink).frame(height: 18, alignment: .leading)
-                        Text(text).font(BTFont.body(11)).foregroundStyle(theme.muted).frame(height: 16.5, alignment: .leading).padding(.top, 3)
+                        if card.state == "starting" {
+                            WarmWaveText(text: text, font: BTFont.body(11, .medium))
+                                .frame(height: 16.5, alignment: .leading).padding(.top, 3)
+                        } else {
+                            Text(text).font(BTFont.body(11)).foregroundStyle(theme.muted).frame(height: 16.5, alignment: .leading).padding(.top, 3)
+                        }
                     }
                 }
                 Spacer(minLength: 0)

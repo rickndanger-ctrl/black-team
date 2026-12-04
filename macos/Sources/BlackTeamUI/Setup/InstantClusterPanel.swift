@@ -41,24 +41,36 @@ struct InstantClusterPanel: View {
         let isGuest = cluster.snapshot.role == .guest
         let isHost = cluster.snapshot.role == .host
         let isActive = isGuest || isHost
+        let isStarting = cluster.busy || (isHost && model.status?.runtime.state == "starting")
         let dotColor = isActive ? theme.accent : theme.faint
         let titleText: String = {
             if isGuest { return String(format: "CONNECTED \u{00B7} Lending %.1f GB to Host", cluster.lendGiB) }
             if isHost {
                 let n = cluster.snapshot.activePeers.count
+                if isStarting { return "STARTING CLUSTER \u{00B7} Pooling \(n) Mac\(n == 1 ? "" : "s")\u{2026}" }
                 return "CLUSTER LIVE \u{00B7} Pooling \(n) Mac\(n == 1 ? "" : "s")"
             }
+            if isStarting { return "STARTING CLUSTER\u{2026}" }
             return "DISCONNECTED \u{00B7} Standalone Mode"
         }()
         let subtitleText: String = {
             if isGuest { return "Safe to unplug or take this Mac away after clicking Disconnect." }
+            if isHost && isStarting { return "Loading weights across your paired Macs into shared memory." }
             if isHost { return "Combined memory is active across your paired Macs." }
             return "Trusted pairings stay saved. Pick a mode below when you want to connect."
         }()
         return HStack(spacing: 12) {
-            Circle().fill(dotColor).frame(width: 8, height: 8)
+            if isStarting {
+                WarmPulsingDot(size: 8)
+            } else {
+                Circle().fill(dotColor).frame(width: 8, height: 8)
+            }
             VStack(alignment: .leading, spacing: 2) {
-                Text(titleText).font(BTFont.mono(11, .semibold)).foregroundStyle(isActive ? theme.ink : theme.ink2)
+                if isStarting {
+                    WarmWaveText(text: titleText, font: BTFont.mono(11, .semibold))
+                } else {
+                    Text(titleText).font(BTFont.mono(11, .semibold)).foregroundStyle(isActive ? theme.ink : theme.ink2)
+                }
                 Text(subtitleText).btBody(11, 1.4, theme.muted)
             }
             Spacer(minLength: 8)
@@ -414,14 +426,24 @@ struct SidebarClusterRow: View {
     var body: some View {
         let isHost = cluster.snapshot.role == .host
         let isGuest = cluster.snapshot.role == .guest
+        let isStarting = cluster.busy || (isHost && model.status?.runtime.state == "starting")
         if isHost || isGuest {
             HStack(spacing: 8) {
-                Circle().fill(theme.accent).frame(width: 6, height: 6)
+                if isStarting {
+                    WarmPulsingDot(size: 6)
+                } else {
+                    Circle().fill(theme.accent).frame(width: 6, height: 6)
+                }
                 Button { model.showCamp(.models) } label: {
-                    Text(isHost ? "Cluster \u{00B7} \(cluster.snapshot.activePeers.count + 1) Macs" : String(format: "Lending %.1f GB", cluster.lendGiB))
-                        .font(BTFont.mono(10.5, .medium))
-                        .foregroundStyle(theme.ink)
-                        .lineLimit(1)
+                    if isStarting {
+                        WarmWaveText(text: isHost ? "Starting \u{00B7} \(cluster.snapshot.activePeers.count + 1) Macs\u{2026}" : "Starting\u{2026}", font: BTFont.mono(10.5, .medium))
+                            .lineLimit(1)
+                    } else {
+                        Text(isHost ? "Cluster \u{00B7} \(cluster.snapshot.activePeers.count + 1) Macs" : String(format: "Lending %.1f GB", cluster.lendGiB))
+                            .font(BTFont.mono(10.5, .medium))
+                            .foregroundStyle(theme.ink)
+                            .lineLimit(1)
+                    }
                 }
                 .buttonStyle(.plain)
                 Spacer(minLength: 4)

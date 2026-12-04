@@ -448,3 +448,71 @@ struct ShadowThinkingStatus: View {
         .accessibilityLabel(usesWittyStatus ? ShadowThinkingCatalog.phrase(at: 0, seed: seed) : activity.label)
     }
 }
+
+/// Reusable warm terracotta-orange wave shimmer for `"Starting…"` / loading states so it is immediately clear
+/// the model or cluster is actively working — without bulky color fills.
+struct WarmWaveText: View {
+    let text: String
+    var font: Font = BTFont.mono(11.5, .medium)
+    var tracking: CGFloat = 0
+    @Environment(\.btTheme) private var theme
+    @Environment(\.btFlatLayout) private var flatLayout
+
+    var body: some View {
+        if flatLayout {
+            Text(text).font(font).tracking(tracking).foregroundStyle(theme.accent)
+        } else {
+            TimelineView(.animation(minimumInterval: 1.0 / 24.0)) { context in
+                let t = context.date.timeIntervalSinceReferenceDate
+                let waveProgress = (t.truncatingRemainder(dividingBy: 1.85)) / 1.85
+                let center = -0.35 + waveProgress * 1.7
+                let baseColor = theme.accent.opacity(0.45)
+                let peakColor = theme.isDark
+                    ? Color(red: 1.0, green: 0.72, blue: 0.44)
+                    : Color(red: 0.90, green: 0.44, blue: 0.16)
+                Text(text)
+                    .font(font)
+                    .tracking(tracking)
+                    .foregroundStyle(baseColor)
+                    .overlay {
+                        GeometryReader { geo in
+                            LinearGradient(
+                                stops: [
+                                    .init(color: .clear, location: max(0, center - 0.26)),
+                                    .init(color: peakColor, location: min(1, max(0, center))),
+                                    .init(color: .clear, location: min(1, center + 0.26)),
+                                ],
+                                startPoint: .leading,
+                                endPoint: .trailing
+                            )
+                            .frame(width: geo.size.width, height: geo.size.height)
+                        }
+                        .mask(Text(text).font(font).tracking(tracking))
+                    }
+            }
+        }
+    }
+}
+
+/// Subtle breathing terracotta dot paired with `WarmWaveText` during startup/cluster initialization.
+struct WarmPulsingDot: View {
+    var size: CGFloat = 6
+    @Environment(\.btTheme) private var theme
+    @Environment(\.btFlatLayout) private var flatLayout
+
+    var body: some View {
+        if flatLayout {
+            Circle().fill(theme.accent).frame(width: size, height: size)
+        } else {
+            TimelineView(.animation(minimumInterval: 1.0 / 20.0)) { context in
+                let t = context.date.timeIntervalSinceReferenceDate
+                let pulse = 0.42 + 0.58 * ((sin(t * 3.4) + 1.0) * 0.5)
+                let scale = 0.88 + 0.20 * pulse
+                Circle()
+                    .fill(theme.accent.opacity(pulse))
+                    .frame(width: size, height: size)
+                    .scaleEffect(scale)
+            }
+        }
+    }
+}

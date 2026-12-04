@@ -27,7 +27,15 @@ struct ChatNotices: View {
             notice("Connect a model to start.") { Button("Connect a model") { model.openCommand() }.buttonStyle(.btSecondary) }
         } else if model.status?.runtime.ready != true, model.status?.runtime.state == "starting", !model.cloudSelected {
             let server = model.status?.config.model.source == "server"
-            notice(server ? "Connecting to your local server\u{2026}" : "Loading your local model\u{2026}") { EmptyView() }
+            HStack(spacing: 10) {
+                WarmPulsingDot(size: 6)
+                WarmWaveText(text: server ? "Connecting to your local server\u{2026}" : "Starting your local model\u{2026}", font: BTFont.mono(11.5, .medium))
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 17).padding(.vertical, 13)
+            .background(RoundedRectangle(cornerRadius: Theme.radius).fill(theme.surface2))
+            .overlay(RoundedRectangle(cornerRadius: Theme.radius).inset(by: 0.5).stroke(theme.accent.opacity(0.35), lineWidth: 1))
+            .padding(.bottom, 16)
         }
     }
 

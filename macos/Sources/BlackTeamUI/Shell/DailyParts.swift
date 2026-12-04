@@ -35,18 +35,24 @@ struct BTSwitch: View {
 struct DailyPill: View {
     let text: String
     let live: Bool
+    var starting: Bool = false
     var ink: Color?
     @Environment(\.btTheme) private var theme
 
     var body: some View {
         HStack(spacing: 0) {
-            Circle().fill(live ? theme.ok : theme.muted).frame(width: 6, height: 6).padding(.trailing, 8)
-            Text(text).font(BTFont.mono(10)).tracking(0.4).lineLimit(1).fixedSize()
+            if starting {
+                WarmPulsingDot(size: 6).padding(.trailing, 8)
+                WarmWaveText(text: text, font: BTFont.mono(10, .medium), tracking: 0.4).lineLimit(1).fixedSize()
+            } else {
+                Circle().fill(live ? theme.accent : theme.muted).frame(width: 6, height: 6).padding(.trailing, 8)
+                Text(text).font(BTFont.mono(10)).tracking(0.4).lineLimit(1).fixedSize()
+            }
         }
         .foregroundStyle(ink ?? theme.ink2)
         .padding(.horizontal, 12).frame(height: 30)
-        .background(Capsule().fill(live ? theme.okBg : .clear))
-        .overlay(Capsule().stroke(live ? theme.okLine : theme.line, lineWidth: 1))
+        .background(Capsule().fill(live || starting ? theme.field : .clear))
+        .overlay(Capsule().stroke(starting ? theme.accent.opacity(0.45) : theme.line, lineWidth: 1))
         .accessibilityElement(children: .combine)
         .accessibilityLabel(text)
     }
