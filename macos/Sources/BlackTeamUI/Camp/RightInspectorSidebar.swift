@@ -10,7 +10,17 @@ final class InspectorBrowserModel: ObservableObject {
     @Published var urlString = "http://localhost:3000"
     @Published var canGoBack = false
     @Published var canGoForward = false
-    weak var webView: WKWebView?
+    /// Owned lazily so the model's `browser` tool works on the very first call even if the Browser tab
+    /// has not finished mounting in SwiftUI yet (eliminates "The Browser tab is not open." failures).
+    private var ownedWebView: WKWebView?
+    var webView: WKWebView? { ownedWebView }
+
+    func ensureWebView() -> WKWebView {
+        if let existing = ownedWebView { return existing }
+        let view = WKWebView(frame: .zero)
+        ownedWebView = view
+        return view
+    }
 
     /// Loads `raw`, auto-prepending `http://` for localhost/127.0.0.1 and `https://` otherwise.
     func load(_ raw: String) {
@@ -22,7 +32,7 @@ final class InspectorBrowserModel: ObservableObject {
         }
         guard let url = URL(string: text) else { return }
         urlString = text
-        webView?.load(URLRequest(url: url))
+        ensureWebView().load(URLRequest(url: url))
     }
 
     func goBack() { webView?.goBack() }
@@ -54,8 +64,10 @@ final class InspectorBrowserModel: ObservableObject {
     /// Polls `isLoading` up to 10s. The web view has no awaitable "load finished" of its own here, so this is
     /// the simplest correct wait that does not require adding a second navigation delegate.
     private func waitForLoad() async {
-        guard let webView else { return }
+        let webView = ensureWebView()
         let deadline = Date().addingTimeInterval(10)
+        // Give WKWebView a brief moment to flip `isLoading` to true after `load(_:)` starts.
+        try? await Task.sleep(nanoseconds: 150_000_000)
         while webView.isLoading, Date() < deadline {
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
@@ -68,17 +80,17 @@ final class InspectorBrowserModel: ObservableObject {
     }
 
     private func describePage() async throws -> String {
-        guard let webView else { return "The Browser tab is not open." }
+        let webView = ensureWebView()
         let script = """
         (function() {
-          var links = Array.from(document.querySelectorAll('a,button')).slice(0, 40).map(function(el, i) {
+          var links = Array.from(document.querySelectorAll('a,button')).slice(0, 30).map(function(el, i) {
             var t = (el.innerText || el.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 60);
             return (i + 1) + '. ' + (t || '(no text)');
           }).join('\\n');
           return JSON.stringify({
             title: document.title || '',
             url: location.href,
-            text: (document.body ? document.body.innerText : '').slice(0, 8000),
+            text: (document.body ? document.body.innerText : '').slice(0, 3500),
             links: links
           });
         })();
@@ -93,7 +105,7 @@ final class InspectorBrowserModel: ObservableObject {
     }
 
     private func evalClick(selector: String?, text: String?) async throws -> String {
-        guard let webView else { return "The Browser tab is not open." }
+        let webView = ensureWebView()
         let sel = Self.jsString(selector ?? ""), needle = Self.jsString((text ?? "").lowercased())
         let script = """
         (function() {
@@ -122,7 +134,7 @@ final class InspectorBrowserModel: ObservableObject {
     /// has no explicit submit flag, so this does not try to guess a form submission; the model can follow up
     /// with a `click` on the submit button, or an `eval` that calls `form.submit()`, when one is needed.
     private func evalType(selector: String?, text: String?) async throws -> String {
-        guard let webView else { return "The Browser tab is not open." }
+        let webView = ensureWebView()
         guard let selector, !selector.isEmpty else { return "Give a selector to type into." }
         let sel = Self.jsString(selector), value = Self.jsString(text ?? "")
         let script = """
@@ -142,7 +154,7 @@ final class InspectorBrowserModel: ObservableObject {
     }
 
     private func evalScript(_ script: String) async throws -> String {
-        guard let webView else { return "The Browser tab is not open." }
+        let webView = ensureWebView()
         let result = try await webView.evaluateJavaScript(script)
         if let dict = result as? [String: Any], let data = try? JSONSerialization.data(withJSONObject: dict), let text = String(data: data, encoding: .utf8) { return text }
         if let list = result as? [Any], let data = try? JSONSerialization.data(withJSONObject: list), let text = String(data: data, encoding: .utf8) { return text }
@@ -449,11 +461,10 @@ private struct InspectorWebView: NSViewRepresentable {
     let browser: InspectorBrowserModel
 
     func makeNSView(context: Context) -> WKWebView {
-        if let existing = browser.webView { return existing }
-        let view = WKWebView(frame: .zero)
+        let alreadyLoaded = browser.webView != nil
+        let view = browser.ensureWebView()
         view.navigationDelegate = context.coordinator
-        browser.webView = view
-        if let url = URL(string: browser.urlString) { view.load(URLRequest(url: url)) }
+        if !alreadyLoaded, let url = URL(string: browser.urlString) { view.load(URLRequest(url: url)) }
         return view
     }
 

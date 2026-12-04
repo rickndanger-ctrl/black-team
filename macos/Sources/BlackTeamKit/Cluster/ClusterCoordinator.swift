@@ -257,6 +257,7 @@ public actor ClusterCoordinator {
             let rss = pid.flatMap { SystemInfo.processMemory(Int($0))?.resident } ?? 0
             return (info.available, rss)
         }, onEmergencyReclaim: {})
+        var consecutiveCriticalTicks = 0
         while guestTunnel != nil {
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             guard guestTunnel != nil else { break }
@@ -266,7 +267,14 @@ public actor ClusterCoordinator {
             snap.guestFreeGiB = Double(info.available) / Double(1024 * 1024 * 1024)
             snap.guestHealth = health
             publish()
-            if case .critical = health { await stopGuestLending(); break }
+            if case .critical = health {
+                consecutiveCriticalTicks += 1
+                // Require 3 consecutive critical samples (~6s sustained pressure) before dropping the guest
+                // so a brief macOS page-cache or compile spike never kills a live cluster session mid-turn.
+                if consecutiveCriticalTicks >= 3 { await stopGuestLending(); break }
+            } else {
+                consecutiveCriticalTicks = 0
+            }
         }
     }
 
@@ -405,7 +413,11 @@ public actor ClusterCoordinator {
         snap.activePeers.removeAll { $0.nodeId == nodeId }
         if liveMode, let tunnel = hostTunnels.removeValue(forKey: nodeId) { await tunnel.stop() }
         snap.disconnectedPeerNotice = "\(name) disconnected mid-session. Your conversation is saved."
+        snap.activePlan = nil
         publish()
+        // Clear the stale cluster plan BEFORE stopping so the next turn never relaunches llama-server
+        // pointing at a dead --rpc proxy port (which causes immediate "Compute error." failures).
+        await runtime.setClusterPlan(nil)
         try? await runtime.stop(force: true)
     }
 
