@@ -40,38 +40,78 @@ struct PluginsPage: View {
     @Environment(\.btTheme) private var theme
     @State private var connectionNote: String?
     @State private var connectingApp: String?
-    @State private var messagesConnected = false
+    @State private var mailConnected = false
+    @State private var calendarConnected = false
+    @State private var remindersConnected = false
+    @AppStorage("messagesAccountVerified") private var messagesAccountVerified = false
+    @State private var messagesPermitted = false
+    @State private var refreshingAutomation = false
     @State private var axTrusted: Bool = AXIsProcessTrusted()
+
+    private var messagesConnected: Bool { messagesPermitted && messagesAccountVerified }
+
+    private var connectedCount: Int {
+        [mailConnected, calendarConnected, remindersConnected, messagesConnected, axTrusted].filter { $0 }.count
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            WorkCard(label: "PERSONAL CONNECTIONS", title: "Connect your Mac apps") {
+            WorkCard(label: "PERSONAL CONNECTIONS \u{00B7} \(connectedCount) OF 5 CONNECTED", title: "Connect your Mac apps") {
                 CardText("Grant macOS permissions for Personal mode to work with your Mac apps. Sending email or iMessages requires your approval.").padding(.bottom, 12)
                 VStack(spacing: 8) {
-                    connectionRow(title: "Apple Mail", detail: "Read inbox, draft replies & send emails with 1-tap approval", actionLabel: connectingApp == "Mail" ? "Connecting\u{2026}" : "Connect") {
-                        connectAutomation(appName: "Mail", probe: "tell application \"Mail\" to return name")
+                    connectionRow(
+                        title: "Apple Mail",
+                        detail: mailConnected ? "Connected \u{2014} ready to read inbox, draft replies & send with 1-tap approval" : "Read inbox, draft replies & send emails with 1-tap approval",
+                        connecting: connectingApp == "Mail",
+                        connected: mailConnected,
+                        actionLabel: "Connect"
+                    ) {
+                        connectAutomation(appName: "Mail", bundleId: "com.apple.mail", probe: "tell application \"Mail\" to return (count of accounts) as text")
                     }
-                    connectionRow(title: "Calendar", detail: "Check your agenda & create events locally", actionLabel: connectingApp == "Calendar" ? "Connecting\u{2026}" : "Connect") {
-                        connectAutomation(appName: "Calendar", probe: "tell application \"Calendar\" to return name")
+                    connectionRow(
+                        title: "Calendar",
+                        detail: calendarConnected ? "Connected \u{2014} ready to check agenda & create events" : "Check your agenda & create events locally",
+                        connecting: connectingApp == "Calendar",
+                        connected: calendarConnected,
+                        actionLabel: "Connect"
+                    ) {
+                        connectAutomation(appName: "Calendar", bundleId: "com.apple.iCal", probe: "tell application \"Calendar\" to return (count of calendars) as text")
                     }
-                    connectionRow(title: "Reminders", detail: "Read open lists & add reminders locally", actionLabel: connectingApp == "Reminders" ? "Connecting\u{2026}" : "Connect") {
-                        connectAutomation(appName: "Reminders", probe: "tell application \"Reminders\" to return name")
+                    connectionRow(
+                        title: "Reminders",
+                        detail: remindersConnected ? "Connected \u{2014} ready to read lists & add reminders" : "Read open lists & add reminders locally",
+                        connecting: connectingApp == "Reminders",
+                        connected: remindersConnected,
+                        actionLabel: "Connect"
+                    ) {
+                        connectAutomation(appName: "Reminders", bundleId: "com.apple.reminders", probe: "tell application \"Reminders\" to return (count of lists) as text")
                     }
                     connectionRow(
                         title: "Messages",
                         detail: messagesConnected ? "Ready to send iMessages with your approval" : "Connect your iMessage account to send approved texts",
-                        actionLabel: connectingApp == "Messages" ? "Connecting…" : messagesConnected ? "Check Again" : "Connect",
-                        active: messagesConnected
+                        connecting: connectingApp == "Messages",
+                        connected: messagesConnected,
+                        actionLabel: "Connect"
                     ) {
-                        connectAutomation(appName: "Messages", probe: PersonalTools.messagesConnectionProbe)
+                        connectAutomation(appName: "Messages", bundleId: PersonalTools.messagesBundleID, probe: PersonalTools.messagesConnectionProbe)
                     }
-                    connectionRow(title: "Desktop Control (UI Map)", detail: axTrusted ? "Accessibility enabled \u{2014} ready to inspect and drive any Mac app" : "Required for Clawd-Cursor-style UI map inspection & element clicks", actionLabel: axTrusted ? "Enabled" : "Grant Access", active: axTrusted) {
+                    connectionRow(
+                        title: "Desktop Control (UI Map)",
+                        detail: axTrusted ? "Connected \u{2014} Accessibility enabled to inspect & drive any Mac app" : "Required for Clawd-Cursor-style UI map inspection & element clicks",
+                        connecting: false,
+                        connected: axTrusted,
+                        actionLabel: "Grant Access"
+                    ) {
                         requestAccessibility()
                     }
                 }
                 if let note = connectionNote {
                     Text(note).btBody(11, 1.5, theme.muted).padding(.top, 10)
                 }
+            }
+            .onAppear { refreshConnectionStates() }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                refreshConnectionStates()
             }
             WorkCard(label: "WORKSPACE", title: "Where your agent works") {
                 VStack(alignment: .leading, spacing: 8) {
@@ -116,40 +156,113 @@ struct PluginsPage: View {
         Task { await model.action(success: "Workspace set to \(path).", { try await model.backend.saveSetup(["workspace": .string(path)]) }) }
     }
 
-    private func connectionRow(title: String, detail: String, actionLabel: String, active: Bool = false, action: @escaping () -> Void) -> some View {
+    private func connectionRow(title: String, detail: String, connecting: Bool, connected: Bool, actionLabel: String, action: @escaping () -> Void) -> some View {
         HStack(spacing: 12) {
-            Circle().fill(active ? theme.accent : theme.faint).frame(width: 6, height: 6)
+            if connecting {
+                WarmPulsingDot(size: 7)
+            } else if connected {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(theme.accent)
+            } else {
+                Circle().fill(theme.faint).frame(width: 7, height: 7)
+            }
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(BTFont.body(12.5, .semibold)).foregroundStyle(theme.ink)
-                Text(detail).btBody(11, 1.4, theme.muted)
+                Text(detail).btBody(11, 1.4, connected ? theme.ink2 : theme.muted)
             }
             Spacer(minLength: 8)
-            Button(actionLabel, action: action)
-                .buttonStyle(.btSecondary)
-                .disabled(connectingApp != nil)
+            if connecting {
+                WarmWaveText(text: "Connecting\u{2026}", font: BTFont.mono(10.5, .medium))
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+            } else if connected {
+                Button(action: action) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "checkmark").font(.system(size: 10, weight: .bold))
+                        Text("Connected").font(BTFont.mono(10.5, .medium))
+                    }
+                    .foregroundStyle(theme.accent)
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(theme.surface2))
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(theme.accent.opacity(0.45), lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+                .help("Click to re-verify \(title)")
+            } else {
+                Button(actionLabel, action: action)
+                    .buttonStyle(.btSecondary)
+                    .disabled(connectingApp != nil)
+            }
         }
         .padding(.horizontal, 12).padding(.vertical, 10)
         .background(RoundedRectangle(cornerRadius: 8).fill(theme.field))
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.line, lineWidth: 1))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(connected ? theme.accent.opacity(0.35) : theme.line, lineWidth: 1))
     }
 
-    private func connectAutomation(appName: String, probe: String) {
+    /// Silent live permission check (does NOT trigger dialogs) so checkmarks stay accurate across launches
+    /// and update the instant the user returns from System Settings.
+    private func refreshConnectionStates() {
+        axTrusted = AXIsProcessTrusted()
+        messagesPermitted = UserDefaults.standard.bool(forKey: Self.grantKey(PersonalTools.messagesBundleID))
+        guard connectingApp == nil, !refreshingAutomation else { return }
+        refreshingAutomation = true
+        Task {
+            let states = await Task.detached {
+                (Self.isAutomationPermitted(bundleId: "com.apple.mail"),
+                 Self.isAutomationPermitted(bundleId: "com.apple.iCal"),
+                 Self.isAutomationPermitted(bundleId: "com.apple.reminders"))
+            }.value
+            mailConnected = states.0
+            calendarConnected = states.1
+            remindersConnected = states.2
+            refreshingAutomation = false
+        }
+    }
+
+    private nonisolated static func grantKey(_ bundleId: String) -> String { "automationGranted.\(bundleId)" }
+
+    /// macOS can only answer for an app that is running. For a closed app this returns what was last seen, so a granted
+    /// app keeps its checkmark instead of showing as disconnected.
+    private nonisolated static func isAutomationPermitted(bundleId: String) -> Bool {
+        let remembered = UserDefaults.standard.bool(forKey: grantKey(bundleId))
+        var target = AEDesc()
+        guard let data = bundleId.data(using: .utf8) else { return remembered }
+        let created = data.withUnsafeBytes { bytes -> OSStatus in
+            guard let base = bytes.baseAddress else { return OSStatus(paramErr) }
+            return OSStatus(AECreateDesc(DescType(typeApplicationBundleID), base, bytes.count, &target))
+        }
+        guard created == noErr else { return remembered }
+        defer { AEDisposeDesc(&target) }
+        let status = AEDeterminePermissionToAutomateTarget(&target, AEEventClass(typeWildCard), AEEventID(typeWildCard), false)
+        switch status {
+        case noErr: UserDefaults.standard.set(true, forKey: grantKey(bundleId)); return true
+        case OSStatus(errAEEventNotPermitted), OSStatus(errAEEventWouldRequireUserConsent):
+            UserDefaults.standard.set(false, forKey: grantKey(bundleId)); return false
+        default: return remembered   // procNotFound: the app is closed
+        }
+    }
+
+    private func connectAutomation(appName: String, bundleId: String, probe: String) {
         connectingApp = appName
-        connectionNote = "Triggering macOS permission prompt for \(appName)\u{2026}"
+        connectionNote = "Checking macOS Automation permission for \(appName)\u{2026}"
         if appName == "Messages" {
             NSApp.activate(ignoringOtherApps: true)
             Task {
                 let result = await PersonalTools.connectMessages()
                 connectingApp = nil
-                messagesConnected = result.exitCode == 0
-                if messagesConnected {
-                    connectionNote = "Messages connected and ready."
-                } else if result.stderr.contains("MESSAGES_SIGN_IN_REQUIRED") {
-                    connectionNote = "Sign in to iMessage in Messages, then check the connection again."
+                let granted = result.exitCode == 0 || result.stderr.contains("MESSAGES_SIGN_IN_REQUIRED")
+                messagesAccountVerified = result.exitCode == 0
+                if granted {
+                    UserDefaults.standard.set(true, forKey: Self.grantKey(bundleId))
+                    connectionNote = result.exitCode == 0
+                        ? "Messages connected and ready."
+                        : "Sign in to iMessage in Messages, then check the connection again."
                 } else {
+                    UserDefaults.standard.set(false, forKey: Self.grantKey(bundleId))
                     connectionNote = "Allow Messages under Black Team in System Settings → Privacy & Security → Automation. Then check the connection again."
                     if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation") { NSWorkspace.shared.open(url) }
                 }
+                refreshConnectionStates()
             }
             return
         }
@@ -160,8 +273,9 @@ struct PluginsPage: View {
             let errPipe = Pipe()
             process.standardOutput = Pipe()
             process.standardError = errPipe
-            var message = "\(appName) connected and ready."
             var succeeded = false
+            var denied = false
+            var message = "\(appName) connected and ready."
             do {
                 try process.run()
                 process.waitUntilExit()
@@ -169,10 +283,14 @@ struct PluginsPage: View {
                     succeeded = true
                 } else {
                     let err = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    denied = err.contains("-1743") || err.localizedCaseInsensitiveContains("not authorized")
                     if err.contains("MESSAGES_SIGN_IN_REQUIRED") {
                         message = "Sign in to iMessage in the Messages app on this Mac, then check the connection again."
-                    } else if err.contains("-1743") || err.isEmpty {
-                        message = "Allow \(appName) under Black Team Agent in System Settings \u{2192} Privacy & Security \u{2192} Automation."
+                    } else if denied || err.isEmpty {
+                        let guidance = "Turn on \(appName) under Black Team Agent in System Settings \u{2192} Privacy & Security \u{2192} Automation"
+                        message = appName == "Messages"
+                            ? guidance + ", then check the connection again."
+                            : guidance + " \u{2014} this card updates automatically when you return."
                     } else {
                         message = "\(appName): \(err)"
                     }
@@ -180,11 +298,18 @@ struct PluginsPage: View {
             } catch {
                 message = "Could not probe \(appName): \(error.localizedDescription)"
             }
-            let outcome = (succeeded: succeeded, message: message)
+            let outcome = (succeeded: succeeded, denied: denied, message: message)
             await MainActor.run {
                 connectingApp = nil
                 connectionNote = outcome.message
-                if appName == "Messages" { messagesConnected = outcome.succeeded }
+                if outcome.succeeded {
+                    UserDefaults.standard.set(true, forKey: Self.grantKey(bundleId))
+                } else if outcome.denied {
+                    UserDefaults.standard.set(false, forKey: Self.grantKey(bundleId))
+                    // The prompt only appears once; after a "Don't Allow" the switch lives in System Settings.
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation") { NSWorkspace.shared.open(url) }
+                }
+                refreshConnectionStates()
             }
         }
     }
@@ -194,9 +319,9 @@ struct PluginsPage: View {
         let trusted = AXIsProcessTrustedWithOptions(opts)
         axTrusted = trusted
         if trusted {
-            connectionNote = "Desktop Control (Accessibility) is enabled."
+            connectionNote = "Desktop Control (Accessibility) is connected and ready."
         } else {
-            connectionNote = "Toggle Black Team Agent on in System Settings \u{2192} Privacy & Security \u{2192} Accessibility."
+            connectionNote = "Toggle Black Team Agent on in System Settings \u{2192} Privacy & Security \u{2192} Accessibility \u{2014} this card updates automatically when you return."
             if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
                 NSWorkspace.shared.open(url)
             }

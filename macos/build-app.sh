@@ -93,7 +93,20 @@ if [[ $MODE == --release ]]; then
   (cd build && shasum -a 256 "$(basename "$ZIP")" > "$(basename "$ZIP").sha256")
   echo "release: $ZIP"
 else
-  codesign --force --sign - "$APP" >/dev/null
+  # A local build is signed with your own certificate when the keychain has one. macOS ties the permissions you grant
+  # (Automation for Mail, Calendar and Reminders, Accessibility, Microphone) to the signature, and an ad-hoc signature is
+  # different on every build, so every rebuild would silently lose them. LOCAL_SIGN=adhoc forces the old behaviour.
+  LOCAL_IDENTITY=""
+  if [[ ${LOCAL_SIGN:-} != adhoc ]]; then
+    LOCAL_IDENTITY="${SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)}"
+    [[ -n $LOCAL_IDENTITY ]] || LOCAL_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Apple Development: [^"]*\)".*/\1/p' | head -1)"
+  fi
+  if [[ -n $LOCAL_IDENTITY ]] && codesign --force --sign "$LOCAL_IDENTITY" "$APP" >/dev/null 2>&1; then
+    echo "signed: $LOCAL_IDENTITY (permissions you grant survive rebuilds)"
+  else
+    codesign --force --sign - "$APP" >/dev/null
+    echo 'Note: signed ad-hoc, so macOS will ask for Mail, Calendar and Accessibility access again after every rebuild.' >&2
+  fi
 fi
 echo "built: $APP"
 
