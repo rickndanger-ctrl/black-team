@@ -47,7 +47,7 @@ public struct ResponseActivity: Equatable {
     /// What the assistant is doing right now, or nil when nothing is live for this conversation.
     public static func current(thread: ActivityThread?, threadId: String?, job: ActivityJob?, connection: String) -> ResponseActivity? {
         guard let threadId, !threadId.isEmpty, let job, job.threadId == threadId, job.state == "running",
-              ["chat", "agent"].contains(job.kind) else { return nil }
+              ["chat", "agent", "personal"].contains(job.kind) else { return nil }
 
         let current = thread?.id == threadId ? thread : nil
         let last = current?.messages.last

@@ -121,6 +121,17 @@ struct ChatEmpty: View {
             BlackTeamMascot(size: 68, animated: false).padding(.bottom, 14)
             Text(code ? "Ready to work." : "How can I help?").font(BTFont.body(22, .medium)).tracking(-0.4).foregroundStyle(theme.accent)
                 .btLines(22, 1.4)
+            if model.currentKind == .personal && model.threadId == nil {
+                HStack(spacing: 8) {
+                    ForEach(["Check my unread emails", "What’s on my calendar this week?", "Show my open reminders"], id: \.self) { prompt in
+                        Button(prompt) { model.drafts.set(model.draftKey, message: prompt) }
+                            .buttonStyle(.plain).font(BTFont.body(11)).foregroundStyle(theme.muted)
+                            .padding(.horizontal, 10).padding(.vertical, 7)
+                            .background(RoundedRectangle(cornerRadius: 7).fill(theme.surface2))
+                            .overlay(RoundedRectangle(cornerRadius: 7).stroke(theme.line, lineWidth: 1))
+                    }
+                }.padding(.top, 16)
+            }
         }
         .padding(.horizontal, 20).padding(.vertical, 64)
         .frame(maxWidth: .infinity)
@@ -190,7 +201,7 @@ struct ComposerBar: View {
         let activeJob = model.activeJob
         // A subscription agent needs no local model, so the composer works without one.
         let available = (model.setupComplete || model.activeAgent != nil) && !model.sending && (model.pending != nil || !activeJob)
-        let hasImages = kind == .chat && !model.draftImages.isEmpty
+        let hasImages = kind != .agent && !model.draftImages.isEmpty
         let canSend = available && !model.preparing && !(hasImages && model.visionNoticeShown)
             && (model.pending != nil || hasImages || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         let dynamicHeight = Self.composerHeight(for: model.pending?.message ?? text)
@@ -213,10 +224,10 @@ struct ComposerBar: View {
             composerField(key: key, kind: kind)
                 .frame(height: dynamicHeight)
                 .animation(.easeOut(duration: 0.12), value: dynamicHeight)
-                .accessibilityLabel(kind == .agent ? "Describe a task for Code" : model.cloudSelected ? "Message your cloud model" : "Message your local model")
+                .accessibilityLabel(kind == .personal ? "Ask your local personal agent (mail, calendar, reminders, web)..." : kind == .agent ? "Describe a task for Code" : model.cloudSelected ? "Message your cloud model" : "Message your local model")
             HStack(alignment: .center, spacing: 10) {
-                // Images are Chat only: in Code the button is absent, not disabled.
-                if kind == .chat { filesButton }
+                // Images are available in Chat and Personal.
+                if kind != .agent { filesButton }
                 Button { model.pickPinnedFiles() } label: {
                     Image(systemName: "paperclip").font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.muted)
                         .frame(width: 28, height: 28).contentShape(Rectangle())
@@ -226,7 +237,7 @@ struct ComposerBar: View {
                 Spacer(minLength: 8)
                 modelMenu
                 thinkingMenu
-                permissionMenu
+                if kind == .agent { permissionMenu }
                 VoiceDictationButton(dictation: dictation, currentText: text, enabled: available && model.pending == nil) { updated in
                     drafts.set(key, message: updated)
                 }
@@ -248,13 +259,13 @@ struct ComposerBar: View {
 
     private var filesButton: some View {
         Button { model.chooseImages() } label: {
-            Image(systemName: "plus").font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.muted)
+            Image(systemName: "photo").font(.system(size: 13, weight: .semibold)).foregroundStyle(theme.muted)
                 .frame(width: 28, height: 28).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(!model.setupComplete || model.preparing || model.sending || model.pending != nil || model.activeJob || model.draftImages.count >= ImageRules.maxImages)
-        .help(model.preparing ? "Preparing\u{2026}" : "Add image files")
-        .accessibilityLabel("Add image files")
+        .help(model.preparing ? "Preparing\u{2026}" : "Attach images (up to 4)")
+        .accessibilityLabel("Attach images (up to 4)")
     }
 
     private func projectChip(_ project: ProjectSummary) -> some View {
@@ -389,7 +400,7 @@ struct ComposerBar: View {
 
     /// An image render cannot draw the AppKit text view, so it gets the same text drawn by SwiftUI.
     @ViewBuilder private func composerField(key: String, kind: ChatKind) -> some View {
-        let placeholder = kind == .agent ? "Describe what you want built, checked or delivered..." : model.cloudSelected ? "Message your cloud model..." : "Message your local model..."
+        let placeholder = kind == .personal ? "Ask your local personal agent (mail, calendar, reminders, web)..." : kind == .agent ? "Describe what you want built, checked or delivered..." : model.cloudSelected ? "Message your cloud model..." : "Message your local model..."
         let binding = Binding(get: { model.pending?.message ?? drafts.draft(key).message }, set: { drafts.set(key, message: $0) })
         if flatLayout {
             let text = binding.wrappedValue
@@ -407,7 +418,7 @@ struct ComposerBar: View {
         let key = model.draftKey
         let draft = drafts.draft(key)
         let text = model.pending?.message ?? draft.message.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasImages = model.currentKind == .chat && !draft.images.isEmpty
+        let hasImages = model.currentKind != .agent && !draft.images.isEmpty
         guard model.setupComplete, !model.sending, !model.preparing, model.pending != nil || !model.activeJob, !text.isEmpty || hasImages,
               !(hasImages && model.visionNoticeShown) else { return }
         model.send(text, mode: draft.mode)

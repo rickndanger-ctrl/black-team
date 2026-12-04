@@ -214,7 +214,7 @@ public final class Scheduler: @unchecked Sendable {
             }
         }
         let requestId = UUID().uuidString.lowercased()
-        let policy = schedule.kind == "agent" ? UnattendedPolicy(permission: schedule.permission, approvalSeconds: settings().approvalHours * 3600) : nil
+        let policy = ["agent", "personal"].contains(schedule.kind) ? UnattendedPolicy(permission: schedule.permission, approvalSeconds: settings().approvalHours * 3600) : nil
         do {
             let result = try backend.submit(message: schedule.message, kind: schedule.kind, mode: "balanced", requestId: requestId, threadId: nil,
                                             project: schedule.project, from: .mac, unattended: policy)

@@ -299,23 +299,28 @@ public final class Engine: @unchecked Sendable {
         // A member run that must not change files (a driver's read-only delegation) is not offered, and cannot call, the tools that do.
         // A read-only scheduled run is held to the same rule, which also covers saving a skill and the browser.
         let readOnly = thread.value["readOnly"]?.bool == true || unattended?.permission == .readOnly
+        let personal = thread.value["kind"]?.string == "personal"
+        let personalTools = PersonalTools()
         let tools = try Tools(workspace: workspace, artifacts: artifacts, undoDir: undoDir, home: home, deny: [stateDir], limit: { resultLimit.value }, ask: ask,
                               signal: stop, useRtk: useRtk, graph: mapper, graphDir: mapper.isEmpty ? "" : stateDir + "/graphs", unattended: unattended?.permission, browserReadOnly: readOnly)
         // The todo list belongs to the tools; a saved one is put back through the todo tool.
         if !memory.todo.isEmpty { _ = await tools.call("todo", ["items": .array(memory.todo.map { ["text": .string($0.text), "done": .bool($0.done)] })]) }
         let vault = cloudThread ? nil : self.vault
         let remembers = vault != nil
-        var schemas = tools.schemas.array ?? []
+        var schemas = personal ? (readOnly ? PersonalTools.readOnlySchemas : PersonalTools.schemas) : (tools.schemas.array ?? [])
+        if personal && unattended == nil && !readOnly, let schedule = (tools.schemas.array ?? []).first(where: { $0["function"]?["name"]?.string == "schedule_task" }) { schemas.append(schedule) }
         let changing: Set<String> = ["edit", "write", "run", "publish", "save_skill", "remember", "forget", "replace", "schedule_task"]
         if readOnly { schemas = schemas.filter { !changing.contains($0["function"]?["name"]?.string ?? "") } }
-        if room != nil { schemas += RoomTools.schemas }
+        if !personal && room != nil { schemas += RoomTools.schemas }
         if remembers { schemas += (MEMORY_TOOLS.array ?? []).filter { !(readOnly && changing.contains($0["function"]?["name"]?.string ?? "")) } }
         if unattended != nil { schemas.removeAll { $0["function"]?["name"]?.string == "schedule_task" } }
         // Skills, like the vault, are not used in a conversation that is sent to a cloud service.
-        let skills = cloudThread ? nil : skillStore
+        let skills = cloudThread || personal ? nil : skillStore
         if skills != nil { schemas += SkillTools.schemas.filter { !(readOnly && changing.contains($0["function"]?["name"]?.string ?? "")) } }
         let hasDesktopUI = BrowserBridge.shared.handler != nil
-        if hasDesktopUI && !readOnly {
+        if personal {
+            schemas.append(readOnly ? Tools.BROWSER_SCHEMA_READONLY : Tools.BROWSER_SCHEMA)
+        } else if hasDesktopUI && !readOnly {
             schemas += Tools.DESKTOP_SCHEMAS
         } else if hasDesktopUI {
             // Read-only: the browser is offered without click/click_ref/type/fill_ref/eval, and `computer` (which only
@@ -324,11 +329,11 @@ public final class Engine: @unchecked Sendable {
         }
         // Core memory is read once per conversation and then left alone, so the cached prompt stays valid.
         if let vault, memory.core == nil { memory.core = vault.core() }
-        var system = Engine.SYSTEM(workspace, cloud: cloud)
-        if !mapper.isEmpty { system += "\nThe map tool knows this code: ask it which files and functions matter before reading many files. It answers with paths and line numbers." }
-        if hasDesktopUI && !readOnly {
+        var system = personal ? "You are Black Team Personal, a private local personal assistant running on this Mac. You help triage emails, check calendars and reminders, research online, remember important personal details in the local Vault, and draft email replies. Never send emails automatically — only create drafts for review." : Engine.SYSTEM(workspace, cloud: cloud)
+        if !personal && !mapper.isEmpty { system += "\nThe map tool knows this code: ask it which files and functions matter before reading many files. It answers with paths and line numbers." }
+        if !personal && hasDesktopUI && !readOnly {
             system += "\nYou have a live in-harness multi-tab `browser` tool shown in the right sidebar (open URLs or search the web, read an indexed snapshot of a page's text and interactive elements, click or fill an element by its [N] ref, open several URLs at once across tabs, or run JS) and a `computer` tool (list macOS windows, open apps, capture screenshots, click, scroll, type, and send hotkeys)."
-        } else if hasDesktopUI {
+        } else if !personal && hasDesktopUI {
             system += "\nYou have a live in-harness multi-tab `browser` tool shown in the right sidebar, read-only for this run: open URLs or search the web, read an indexed snapshot of a page's text and interactive elements, open several URLs at once across tabs, or list/close tabs. It cannot click, type, or run script, and there is no `computer` tool."
         }
         if remembers {
@@ -342,13 +347,18 @@ public final class Engine: @unchecked Sendable {
         }
         // Lessons the overnight rematch has earned (Evolution/ChampionStore.swift): only once they have been promoted.
         let champion = ChampionStore(dataFolder: stateDir).current()
-        if !champion.playbookAdditions.isEmpty {
+        if !personal && !champion.playbookAdditions.isEmpty {
             system += "\n\n## Learned Workspace Playbook (Champion v\(champion.version))\n" + champion.playbookAdditions.map { "- \($0)" }.joined(separator: "\n")
         }
         let offered = schemas
         let dispatch: (String, JSONValue) async -> ToolResult = { name, given in
             let args = ToolArguments.coerced(name, given, in: offered)
             if (readOnly && changing.contains(name)) || (unattended != nil && name == "schedule_task") { return ToolResult(output: "Error: this job is read-only, so \(name) is not available.", log: nil, error: true) }
+            if personal {
+                if PersonalTools.isPersonalTool(name) { return await personalTools.call(name, args, readOnly: readOnly, approval: unattended?.permission == .ask ? ask : nil) }
+                let allowed = name == "browser" || (remembers && (name == "remember" || name == "recall")) || (name == "schedule_task" && unattended == nil && !readOnly)
+                if !allowed { return ToolResult(output: "Error: tool is not available in Personal mode.", log: nil, error: true) }
+            }
             if let room, RoomTools.names.contains(name) {
                 let reply = await room.callTool(name, args)
                 return ToolResult(output: reply.text, log: "\(name) \(EText.prefix(args["member"]?.string ?? "", 40))", error: reply.isError)

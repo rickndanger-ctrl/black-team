@@ -137,6 +137,13 @@ struct CampTopBar: View {
             modeSwitch
             Spacer(minLength: 0)
             HStack(spacing: 10) {
+                Button { model.showCamp(.servers) } label: {
+                    Image(systemName: "qrcode").font(.system(size: 14, weight: .medium)).foregroundStyle(theme.muted)
+                        .frame(width: 28, height: 28).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Phone QR")
+                .accessibilityLabel("Phone QR")
                 Button { model.rightSidebarVisible.toggle() } label: {
                     Image(systemName: "sidebar.right").font(.system(size: 14, weight: .medium))
                         .foregroundStyle(model.rightSidebarVisible ? theme.accent : theme.muted)
@@ -160,8 +167,9 @@ struct CampTopBar: View {
 
     private var modeSwitch: some View {
         HStack(spacing: 2) {
-            modeButton("Chat", selected: model.currentKind == .chat, tinted: false) { model.showCamp(.chat); model.startChat(.chat) }
-            modeButton("Code", selected: model.currentKind == .agent, tinted: true) { model.showCamp(.chat); model.startChat(.agent) }
+            modeButton("Chat", selected: model.currentKind == .chat, tinted: false) { model.showMode(.chat) }
+            modeButton("Code", selected: model.currentKind == .agent, tinted: true) { model.showMode(.agent) }
+            modeButton("Personal", selected: model.currentKind == .personal, tinted: true) { model.showMode(.personal) }
         }
         .padding(3)
         .background(RoundedRectangle(cornerRadius: 9).fill(theme.field))
@@ -196,7 +204,7 @@ struct JobNotice: View {
                 (Text(job.progress.isEmpty ? "Preparing\u{2026}" : job.progress).font(BTFont.body(12)).foregroundStyle(theme.ink)
                  + Text(" Requests continue only while Black Team is open.").font(BTFont.body(10)).foregroundStyle(theme.muted))
                 Spacer(minLength: 0)
-                if ["chat", "agent"].contains(job.kind) {
+                if ["chat", "agent", "personal"].contains(job.kind) {
                     Button { model.cancel() } label: {
                         Text("Stop task").font(BTFont.body(11, .medium)).foregroundStyle(theme.ink)
                             .padding(.horizontal, 12).frame(height: 30)

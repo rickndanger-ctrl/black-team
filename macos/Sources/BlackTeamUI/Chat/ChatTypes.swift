@@ -186,6 +186,6 @@ struct ChatMessage: Equatable, Identifiable {
 }
 
 enum ChatKind: String {
-    case chat, agent
-    var label: String { self == .chat ? "Chat" : "Code" }
+    case chat, agent, personal
+    var label: String { switch self { case .chat: return "Chat"; case .agent: return "Code"; case .personal: return "Personal" } }
 }

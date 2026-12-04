@@ -230,7 +230,7 @@ final class DesktopRoutes: @unchecked Sendable {
         if let threadId, !History.validID(threadId) { throw HTTPFailure("Invalid conversation ID.", 400) }
         if let project, !History.validID(project) { throw HTTPFailure("Invalid project.", 400) }
         let kind = head.queryValue("kind") ?? "chat"
-        guard ["chat", "agent"].contains(kind) else { throw HTTPFailure("Choose Chat or Agent work.", 400) }
+        guard ["chat", "agent", "personal"].contains(kind) else { throw HTTPFailure("Choose Chat or Agent work.", 400) }
         let check: PrivacyCheck
         if let name = head.queryValue("agent"), !name.isEmpty {
             guard let service = AgentService.forEngine(name) else { throw HTTPFailure("The agent is claude-code or codex.", 400) }

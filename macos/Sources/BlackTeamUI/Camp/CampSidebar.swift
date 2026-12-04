@@ -30,6 +30,7 @@ struct CampSidebar: View {
                     NavRow(title: "Models", icon: .chip, selected: model.campPage == .models) { model.showCamp(.models) }
                     NavRow(title: "Harnesses", icon: .terminal, selected: model.campPage == .harnesses) { model.showCamp(.harnesses) }
                     NavRow(title: "Schedules", symbol: "calendar", badge: model.waitingCount, selected: model.campPage == .schedules) { model.showCamp(.schedules) }
+                    NavRow(title: "Phone QR", symbol: "qrcode", selected: model.campPage == .servers) { model.showCamp(.servers) }
                     NavRow(title: "Settings", symbol: "gearshape", selected: model.campPage == .settings) { model.showCamp(.settings) }
                 }
                 Button { model.newConversation() } label: {
@@ -177,7 +178,7 @@ struct CampSidebar: View {
                         VStack(alignment: .leading, spacing: 0) {
                             Text(title).font(BTFont.body(12)).lineSpacing(max(0, 12 * 1.45 - BTFont.natural(12)))
                                 .lineLimit(2).truncationMode(.tail).multilineTextAlignment(.leading)
-                            Text("\(item.privacy == "cloud" ? "Cloud \u{00B7} \(item.provider)" : model.cloudSelected ? "On this Mac" : model.activeCard?.name ?? model.modelName) \u{00B7} \(item.kind == "agent" ? "Code" : "Chat")")
+                            Text("\(item.privacy == "cloud" ? "Cloud \u{00B7} \(item.provider)" : model.cloudSelected ? "On this Mac" : model.activeCard?.name ?? model.modelName) \u{00B7} \(ChatKind(rawValue: item.kind)?.label ?? item.kind.capitalized)")
                                 .font(BTFont.mono(9)).tracking(0.5).foregroundStyle(theme.faint).padding(.top, 4)
                         }
                     }

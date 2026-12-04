@@ -2,7 +2,7 @@
 // A saved `writing` message alone is not proof that the model is still running.
 export function responseActivity({thread, threadId, job, connection}) {
   if (!threadId || job?.threadId !== threadId || job.state !== 'running' ||
-      !['chat', 'agent'].includes(job.kind)) return null;
+      !['chat', 'agent', 'personal'].includes(job.kind)) return null;
 
   const current = thread?.id === threadId ? thread : null;
   const last = current?.messages?.at(-1);

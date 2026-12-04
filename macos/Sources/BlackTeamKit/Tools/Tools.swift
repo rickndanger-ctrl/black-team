@@ -112,7 +112,7 @@ public final class Tools: @unchecked Sendable {
         entry("map", "Ask the code map of the workspace which files and functions relate to a question. Returns names with paths and line numbers. Use it before reading many files. Code only.", param(["question": ["type": "string", "minLength": 1, "maxLength": 500], "refresh": ["type": "boolean", "description": "Rebuild the map first, after large changes"]], ["question"])),
         entry("schedule_task", "Propose a schedule for the user to confirm. Never creates it.", param([
             "name": ["type": "string"], "message": ["type": "string"],
-            "kind": ["type": "string", "enum": ["chat", "agent", "rematch"]], "when": ["type": "string"],
+            "kind": ["type": "string", "enum": ["chat", "agent", "personal", "rematch"]], "when": ["type": "string"],
             "permission": ["type": "string", "enum": ["read-only", "ask", "allow-in-project"]],
             "model": ["type": "string"], "project": ["type": "string"]
         ], ["name", "message", "kind", "when"])),

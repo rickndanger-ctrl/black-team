@@ -414,12 +414,12 @@ footer span { letter-spacing: 0; font-size: 9px; }
 
 /* Chat / Code: the mark is the page title and the mode switch. */
 .page-mark { display: inline-flex; align-items: center; gap: 6px; margin: 0 0 0 -8px; line-height: 1; }
-.page-mark button { display: grid; place-items: center; width: 46px; height: 46px; border-radius: 10px; color: var(--muted); opacity: .55; transition: color .25s, opacity .25s, background .15s; }
+.page-mark button { display: flex; align-items: center; justify-content: center; gap: 5px; padding: 0 8px; min-height: 40px; font: 500 12px var(--font-body); border-radius: 10px; color: var(--muted); opacity: .55; transition: color .25s, opacity .25s, background .15s; }
 .page-mark button svg { stroke-width: 1.5; }
 .page-mark button:hover:not(:disabled):not(.lit) { opacity: 1; background: var(--surface-2); }
 .page-mark button.lit { color: var(--accent); opacity: 1; cursor: default; }
 .page-mark button:disabled { opacity: .25; }
-.page-mark i { font: 300 34px/1 var(--font-mono); font-style: normal; color: var(--muted); transform: skewX(-6deg); }
+.page-mark i { font: 300 18px/1 var(--font-mono); font-style: normal; color: var(--muted); transform: skewX(-6deg); }
 .mic { flex: none; width: var(--control); padding: 0; }
 .mic.on { color: var(--on-accent); background: var(--accent); border-color: var(--accent); }
 .changes { margin-top: 14px; white-space: normal; }

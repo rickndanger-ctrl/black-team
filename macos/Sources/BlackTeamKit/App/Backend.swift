@@ -363,14 +363,14 @@ public final class Backend: @unchecked Sendable {
         if !uploads.isEmpty, kind == "agent" { throw BlackTeamError(ImageRules.codeRefusal) }
         let message = uploads.isEmpty || !EText.trim(rawMessage).isEmpty ? EText.trim(rawMessage) : ImageRules.defaultMessage
         if message.isEmpty || EText.length(message) > 16000 { throw BlackTeamError("Enter a message of up to 16,000 characters.") }
-        if !["chat", "agent"].contains(kind) { throw BlackTeamError("Choose Chat or Agent work.") }
+        if !["chat", "agent", "personal"].contains(kind) { throw BlackTeamError("Choose Chat, Agent or Personal work.") }
         if !MODES.contains(mode) { throw BlackTeamError("Choose a supported response length.") }
         if !History.validID(requestId) { throw BlackTeamError("A valid request ID is required.") }
         let threadId = givenThread.flatMap { $0.isEmpty ? nil : $0 }
         if let threadId, !History.validID(threadId) { throw BlackTeamError("Invalid conversation ID.") }
         if let givenProject, !History.validID(givenProject) { throw BlackTeamError("Invalid project.") }
         var parts: [JSONValue] = [threadId.map { .string($0) } ?? .null, .string(message), .string(mode)]
-        if kind == "agent" { parts.append(.string(kind)) }
+        if kind != "chat" { parts.append(.string(kind)) }
         if let givenProject { parts.append(.string(givenProject)) }
         if !uploads.isEmpty { parts.append(ImageRules.digest(uploads)) }
         let hash = SHA256.hash(data: Data(JSONValue.array(parts).text().utf8)).map { String(format: "%02x", $0) }.joined()
@@ -418,6 +418,8 @@ public final class Backend: @unchecked Sendable {
             }
             if agentEngine != "hermes" && engine == nil { throw BlackTeamError("Code is unavailable in this build.") }
         }
+        if kind == "personal" && engine == nil { throw BlackTeamError("Personal mode is unavailable in this build.") }
+        if kind == "personal" && cloudModel { throw BlackTeamError("Personal mode requires a local model.") }
         if !uploads.isEmpty, config.model.source == "gguf", config.model.mmproj.isEmpty { throw BlackTeamError(ImageRules.needsVisionFile) }
         var thread = existing ?? history.create(message)
         thread = thread.setting("kind", .string(kind))
@@ -511,7 +513,7 @@ public final class Backend: @unchecked Sendable {
                     thread: ref, config: config, workspace: workspace, runtime: StartedRuntimeHeaders(headers), endpoint: endpoint, job: job,
                     cancel: signal, save: { [weak self] thread in try self?.persist(thread) })
                 try check()
-            } else if kind == "agent" {
+            } else if kind == "agent" || kind == "personal" {
                 job.progress = "Starting Black Team Code\u{2026}"
                 guard let engine else { throw BlackTeamError("Code is unavailable in this build.") }
                 try await engine.runDriven(thread: ref, config: config, runtime: StartedRuntimeHeaders(headers), endpoint: endpoint, job: job, signal: signal,

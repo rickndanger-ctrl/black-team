@@ -353,7 +353,7 @@ public final class AppModel: ObservableObject {
     /// Whether the open conversation (or, for a new one, the model that would start it) leaves this Mac, and for where.
     var leavesThisMac: (cloud: Bool, provider: String) {
         if let thread, thread["privacy"]?.string == "cloud" { return (true, thread["provider"]?.string ?? "") }
-        if thread == nil, let agent = agentChoice { return (true, agent.provider) }
+        if thread == nil, let agent = activeAgent { return (true, agent.provider) }
         if thread != nil { return (false, "") }
         return (cloudSelected, cloud.provider)
     }
@@ -367,7 +367,7 @@ public final class AppModel: ObservableObject {
 
     /// The subscription agent the open conversation continues, or the one chosen for a new conversation.
     var threadAgent: AgentService? { AgentService.forEngine(thread?["engine"]?.string) }
-    var activeAgent: AgentService? { thread == nil ? agentChoice : threadAgent }
+    var activeAgent: AgentService? { thread == nil ? (newKind == .personal ? nil : agentChoice) : threadAgent }
 
     /// The model menu's subscription-agent entries: only the tools found on this Mac, and only for a new conversation or one with an agent.
     var agentMenu: [(key: String, label: String)] {

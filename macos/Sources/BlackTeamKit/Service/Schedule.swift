@@ -294,7 +294,7 @@ public final class ScheduleStore: @unchecked Sendable {
         if name.isEmpty || name.count > 60 { throw BlackTeamError("Give the schedule a name of up to 60 characters.") }
         let message = schedule.message.trimmingCharacters(in: .whitespacesAndNewlines)
         if (message.isEmpty && schedule.kind != "rematch") || message.count > maxMessage { throw BlackTeamError("Enter a message of up to 16,000 characters.") }
-        if !["chat", "agent", "rematch"].contains(schedule.kind) { throw BlackTeamError("Choose Chat or Code.") }
+        if !["chat", "agent", "personal", "rematch"].contains(schedule.kind) { throw BlackTeamError("Choose Chat, Code or Personal.") }
         if let project = schedule.project, !History.validID(project) { throw BlackTeamError("Invalid project.") }
         try schedule.when.validate()
     }

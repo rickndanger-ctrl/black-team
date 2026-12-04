@@ -155,9 +155,9 @@ enum ImagePasteboard {
 extension AppModel {
     /// The model in use needs its vision file and the person is attaching pictures (or is fetching it).
     var visionNoticeShown: Bool {
-        currentKind == .chat && status?.vision.needsFile == true && (!draftImages.isEmpty || visionInstall.running)
+        currentKind != .agent && status?.vision.needsFile == true && (!draftImages.isEmpty || visionInstall.running)
     }
-    var imageAreaShown: Bool { currentKind == .chat && (!draftImages.isEmpty || visionNoticeShown) }
+    var imageAreaShown: Bool { currentKind != .agent && (!draftImages.isEmpty || visionNoticeShown) }
 
     var draftImages: [DraftImage] { pending?.images ?? drafts.draft(draftKey).images }
 

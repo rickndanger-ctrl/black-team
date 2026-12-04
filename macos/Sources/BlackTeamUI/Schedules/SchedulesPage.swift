@@ -13,7 +13,8 @@ struct SchedulesPage: View {
     @State private var deleting: Schedule?
 
     private var templates: [Schedule] {
-        [Schedule(name: "Morning Price & Release Briefing", kind: "chat", message: "Prepare a morning briefing on prices and releases.", when: .daily(hour: 7, minute: 0), permission: .readOnly),
+        [Schedule(name: "Morning Mail & Calendar Triage", kind: "personal", message: "Review my unread mail and calendar for today and summarize what needs attention.", when: .daily(hour: 7, minute: 15), permission: .readOnly),
+         Schedule(name: "Morning Price & Release Briefing", kind: "chat", message: "Prepare a morning briefing on prices and releases.", when: .daily(hour: 7, minute: 0), permission: .readOnly),
          Schedule(name: "Overnight Rematch (Agent Gym)", kind: "rematch", message: "", when: .daily(hour: 2, minute: 0), permission: .allowInProject),
          Schedule(name: "Weekday Repo Health Sweep", kind: "agent", message: "Review the repository's health and report findings.", when: .weekdays(hour: 7, minute: 30), permission: .readOnly),
          Schedule(name: "Nightly Vault Digest", kind: "chat", message: "Summarize the latest activity in the vault.", when: .daily(hour: 23, minute: 30), permission: .readOnly)]
@@ -171,7 +172,7 @@ private struct ScheduleEditor: View {
             Text(model.schedulesSnapshot?.schedules.contains(where: { $0.id == schedule.id }) == true ? "Edit schedule" : "New schedule").font(BTFont.body(20, .semibold)).foregroundStyle(theme.ink)
             Form {
                 TextField("Name", text: $name)
-                Picker("Kind", selection: $kind) { Text("Chat").tag("chat"); Text("Code").tag("agent"); Text("Rematch").tag("rematch") }
+                Picker("Kind", selection: $kind) { Text("Chat").tag("chat"); Text("Code").tag("agent"); Text("Personal").tag("personal"); Text("Rematch").tag("rematch") }
                 VStack(alignment: .leading) { Text(kind == "rematch" ? "Message (optional)" : "Message"); TextEditor(text: $message).frame(height: 85).overlay(RoundedRectangle(cornerRadius: 5).stroke(theme.line, lineWidth: 1)) }
                 Picker("Recurrence", selection: $recurrence) { Text("Every").tag("every"); Text("Daily").tag("daily"); Text("Weekdays").tag("weekdays"); Text("Once").tag("once") }
                 if recurrence == "every" { Stepper("Every \(minutes) minutes", value: $minutes, in: ScheduleWhen.shortestGap...ScheduleWhen.longestGap, step: 5) }
