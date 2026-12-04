@@ -144,9 +144,10 @@ public actor ClusterCoordinator {
         await runtime.setClusterPlan(plan)
 
         if liveMode {
-            let wasRunning = snap.role == .host && !hostTunnels.isEmpty
             do {
-                if wasRunning { try await runtime.stop(force: true) }
+                // Always stop any running standalone or prior clustered llama-server first so ModelRuntime.start()
+                // genuinely relaunches with the new --rpc and --tensor-split flags instead of returning the old process.
+                try await runtime.stop(force: true)
                 _ = try await runtime.start()
                 for tunnel in hostTunnels.values { await tunnel.stop() }
                 hostTunnels = startedTunnels
@@ -188,11 +189,12 @@ public actor ClusterCoordinator {
     }
 
     public func stopHostCluster() async {
+        await runtime.setClusterPlan(nil)
         if liveMode {
+            try? await runtime.stop(force: true)
             for tunnel in hostTunnels.values { await tunnel.stop() }
             hostTunnels = [:]
         }
-        await runtime.setClusterPlan(nil)
         snap.role = .off
         snap.activePeers = []
         snap.activePlan = nil
