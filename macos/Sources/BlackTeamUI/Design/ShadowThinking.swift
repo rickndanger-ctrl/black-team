@@ -36,8 +36,11 @@ enum ShadowThinkingCatalog {
 }
 
 /// The sneaky `/blackteam` agent mascot (transparent cutout from Resources/blackteam-mascot.png).
-/// Renders directly on the warm paper canvas in Light mode and inside a soft warm parchment disc on dark themes.
-/// When `thinking` is true, dons sleek stealth sunglasses and bounces/waves his head playfully.
+/// Adapts across all three themes:
+/// - **Light**: crisp normal mascot directly on the warm studio parchment.
+/// - **Ghost**: draped in a matte cream bedsheet ghost costume with cut-out eye holes peeking through.
+/// - **Covert**: illuminated by a sleek overhead stealth spotlight cone & warm floor pool.
+/// When `animated` / `wearingShades` is active (thinking), dons stealth shades and bounces/waves playfully.
 struct BlackTeamMascot: View {
     var size: CGFloat = 34
     var animated: Bool = false
@@ -57,43 +60,234 @@ struct BlackTeamMascot: View {
                 let wave = sin(t * 2.8) * 7.0
                 let hop = -abs(sin(t * 4.6)) * min(4.0, size * 0.11)
                 let shimmer = (sin(t * 3.2) + 1.0) * 0.5
-                mascotMark(glintPhase: shimmer)
-                    .rotationEffect(.degrees(wave), anchor: .bottom)
-                    .offset(y: hop)
+                themedMascot(glintPhase: shimmer, wave: wave, hop: hop)
             }
         } else {
-            mascotMark(glintPhase: 0.4)
+            themedMascot(glintPhase: 0.4, wave: 0, hop: 0)
         }
     }
 
-    @ViewBuilder private func mascotMark(glintPhase: Double) -> some View {
+    @ViewBuilder private func themedMascot(glintPhase: Double, wave: Double, hop: CGFloat) -> some View {
         if let nsImage = Self.cachedImage {
-            let iconSize = theme.isDark ? size * 0.84 : size
-            let character = ZStack {
-                Image(nsImage: nsImage)
-                    .resizable()
-                    .interpolation(.high)
-                    .aspectRatio(contentMode: .fit)
-                if wearingShades {
-                    StealthSunglasses(glintPhase: glintPhase)
-                        .frame(width: iconSize * 0.44, height: iconSize * 0.145)
-                        .rotationEffect(.degrees(-5.5))
-                        .offset(x: iconSize * 0.036, y: -iconSize * 0.075)
-                }
-            }
-            .frame(width: iconSize, height: iconSize)
-
-            if theme.isDark {
-                character
+            switch theme.id {
+            case .light:
+                characterLayer(nsImage: nsImage, iconSize: size, glintPhase: glintPhase)
+                    .rotationEffect(.degrees(wave), anchor: .bottom)
+                    .offset(y: hop)
                     .frame(width: size, height: size)
-                    .background(Circle().fill(Color(red: 0.96, green: 0.94, blue: 0.90)))
-                    .overlay(Circle().stroke(theme.line, lineWidth: 1))
-            } else {
-                character
+
+            case .ghost:
+                ghostCostumeMascot(nsImage: nsImage, iconSize: size, glintPhase: glintPhase)
+                    .rotationEffect(.degrees(wave), anchor: .bottom)
+                    .offset(y: hop)
+                    .frame(width: size, height: size)
+
+            case .covert:
+                let stageW = size * 1.38
+                let stageH = size * 1.24
+                let iconSize = size * 0.86
+                ZStack(alignment: .bottom) {
+                    CovertSpotlightBackdrop()
+                        .frame(width: stageW, height: stageH)
+                    characterLayer(nsImage: nsImage, iconSize: iconSize, glintPhase: glintPhase)
+                        .rotationEffect(.degrees(wave), anchor: .bottom)
+                        .offset(y: hop - stageH * 0.08)
+                }
+                .frame(width: stageW, height: stageH)
             }
         } else {
             BrandEmblem(size: size, cornerRadius: max(6, size * 0.24))
         }
+    }
+
+    private func characterLayer(nsImage: NSImage, iconSize: CGFloat, glintPhase: Double) -> some View {
+        ZStack {
+            Image(nsImage: nsImage)
+                .resizable()
+                .interpolation(.high)
+                .aspectRatio(contentMode: .fit)
+            if wearingShades {
+                StealthSunglasses(glintPhase: glintPhase)
+                    .frame(width: iconSize * 0.44, height: iconSize * 0.145)
+                    .rotationEffect(.degrees(-5.5))
+                    .offset(x: iconSize * 0.036, y: -iconSize * 0.075)
+            }
+        }
+        .frame(width: iconSize, height: iconSize)
+    }
+
+    /// Ghost-mode costume: matte off-white draped sheet over the charcoal body with scalloped hem,
+    /// `/` slash antenna poking out top, and clean eye holes cut right over his sideways sneaky eyes.
+    private func ghostCostumeMascot(nsImage: NSImage, iconSize: CGFloat, glintPhase: Double) -> some View {
+        ZStack {
+            // Base mascot (tilted `/` antenna pokes cleanly above the sheet, feet peek just under the hem)
+            Image(nsImage: nsImage)
+                .resizable()
+                .interpolation(.high)
+                .aspectRatio(contentMode: .fit)
+                .frame(width: iconSize, height: iconSize)
+
+            // Draped bedsheet overlay with real cut-out eye holes using even-odd fill
+            GhostSheetCutoutShape()
+                .fill(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.97, green: 0.95, blue: 0.91),
+                            Color(red: 0.90, green: 0.87, blue: 0.82),
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    style: FillStyle(eoFill: true)
+                )
+                .overlay(
+                    GhostSheetOutlineShape()
+                        .stroke(Color(red: 0.78, green: 0.74, blue: 0.68).opacity(0.65), lineWidth: max(0.9, iconSize * 0.018))
+                )
+                .shadow(color: .black.opacity(0.24), radius: max(1.5, iconSize * 0.04), y: 2)
+                .frame(width: iconSize, height: iconSize)
+
+            if wearingShades {
+                StealthSunglasses(glintPhase: glintPhase)
+                    .frame(width: iconSize * 0.44, height: iconSize * 0.145)
+                    .rotationEffect(.degrees(-5.5))
+                    .offset(x: iconSize * 0.036, y: -iconSize * 0.075)
+            }
+        }
+        .frame(width: iconSize, height: iconSize)
+    }
+}
+
+/// Outer silhouette of the draped ghost sheet (used for subtle crisp rim stroke).
+private struct GhostSheetOutlineShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let w = rect.width, h = rect.height
+        var p = Path()
+        // Rounded dome starting just below the `/` antenna (y ~ 0.21)
+        p.move(to: CGPoint(x: w * 0.21, y: h * 0.50))
+        p.addCurve(
+            to: CGPoint(x: w * 0.51, y: h * 0.205),
+            control1: CGPoint(x: w * 0.21, y: h * 0.28),
+            control2: CGPoint(x: w * 0.34, y: h * 0.205)
+        )
+        p.addCurve(
+            to: CGPoint(x: w * 0.81, y: h * 0.50),
+            control1: CGPoint(x: w * 0.68, y: h * 0.205),
+            control2: CGPoint(x: w * 0.81, y: h * 0.28)
+        )
+        // Flow down right flank into scalloped ghost hem
+        p.addCurve(
+            to: CGPoint(x: w * 0.83, y: h * 0.81),
+            control1: CGPoint(x: w * 0.81, y: h * 0.63),
+            control2: CGPoint(x: w * 0.85, y: h * 0.72)
+        )
+        // 4 playful scalloped sheet waves across the bottom hem
+        p.addQuadCurve(to: CGPoint(x: w * 0.67, y: h * 0.80), control: CGPoint(x: w * 0.75, y: h * 0.88))
+        p.addQuadCurve(to: CGPoint(x: w * 0.51, y: h * 0.81), control: CGPoint(x: w * 0.59, y: h * 0.74))
+        p.addQuadCurve(to: CGPoint(x: w * 0.35, y: h * 0.80), control: CGPoint(x: w * 0.43, y: h * 0.88))
+        p.addQuadCurve(to: CGPoint(x: w * 0.19, y: h * 0.81), control: CGPoint(x: w * 0.27, y: h * 0.74))
+        // Back up left flank
+        p.addCurve(
+            to: CGPoint(x: w * 0.21, y: h * 0.50),
+            control1: CGPoint(x: w * 0.17, y: h * 0.72),
+            control2: CGPoint(x: w * 0.21, y: h * 0.63)
+        )
+        p.closeSubpath()
+        return p
+    }
+}
+
+/// Ghost sheet with two clean oval cut-out eye holes positioned directly over the mascot's sideways eyes.
+private struct GhostSheetCutoutShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        var p = GhostSheetOutlineShape().path(in: rect)
+        let w = rect.width, h = rect.height
+        // Left eye hole (centered around x=0.43, y=0.435)
+        let leftEye = CGRect(x: w * 0.345, y: h * 0.375, width: w * 0.165, height: h * 0.115)
+        // Right eye hole (centered around x=0.635, y=0.415)
+        let rightEye = CGRect(x: w * 0.555, y: h * 0.355, width: w * 0.165, height: h * 0.115)
+        p.addEllipse(in: leftEye)
+        p.addEllipse(in: rightEye)
+        return p
+    }
+}
+
+/// Covert-mode stealth overhead spotlight cone & soft warm elliptical floor pool illuminating the mascot in the dark.
+private struct CovertSpotlightBackdrop: View {
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            ZStack {
+                // Overhead tapered spotlight beam cone
+                SpotlightConeShape()
+                    .fill(
+                        LinearGradient(
+                            colors: [
+                                Color(red: 0.98, green: 0.94, blue: 0.88).opacity(0.05),
+                                Color(red: 0.96, green: 0.90, blue: 0.82).opacity(0.24),
+                                Color(red: 0.94, green: 0.86, blue: 0.76).opacity(0.46),
+                            ],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+                    .mask(
+                        LinearGradient(
+                            colors: [.clear, .white, .white, .clear],
+                            startPoint: .top,
+                            endPoint: .bottom
+                        )
+                    )
+
+                // Soft warm center backdrop directly behind the charcoal body so he pops cleanly in Covert mode
+                Ellipse()
+                    .fill(
+                        RadialGradient(
+                            colors: [
+                                Color(red: 0.96, green: 0.92, blue: 0.86).opacity(0.88),
+                                Color(red: 0.88, green: 0.78, blue: 0.68).opacity(0.32),
+                                Color.clear,
+                            ],
+                            center: .center,
+                            startRadius: w * 0.06,
+                            endRadius: w * 0.44
+                        )
+                    )
+                    .frame(width: w * 0.84, height: h * 0.68)
+                    .offset(y: h * 0.10)
+
+                // Warm floor spotlight pool ellipse beneath his feet
+                Ellipse()
+                    .fill(
+                        RadialGradient(
+                            colors: [
+                                Color(red: 0.98, green: 0.94, blue: 0.88).opacity(0.65),
+                                Color(red: 0.80, green: 0.55, blue: 0.40).opacity(0.22),
+                                Color.clear,
+                            ],
+                            center: .center,
+                            startRadius: 2,
+                            endRadius: w * 0.42
+                        )
+                    )
+                    .frame(width: w * 0.86, height: h * 0.22)
+                    .offset(y: h * 0.36)
+            }
+        }
+    }
+}
+
+private struct SpotlightConeShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let w = rect.width, h = rect.height
+        var p = Path()
+        p.move(to: CGPoint(x: w * 0.38, y: 0))
+        p.addLine(to: CGPoint(x: w * 0.62, y: 0))
+        p.addLine(to: CGPoint(x: w * 0.96, y: h * 0.90))
+        p.addLine(to: CGPoint(x: w * 0.04, y: h * 0.90))
+        p.closeSubpath()
+        return p
     }
 }
 

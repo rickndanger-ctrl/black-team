@@ -48,9 +48,11 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 ICONSET="$(mktemp -d)/AppIcon.iconset"
 mkdir -p "$ICONSET"
-for s in 16 32 128 256; do
-  sips -z $s $s Resources/icon-512.png --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
-  sips -z $((s * 2)) $((s * 2)) Resources/icon-512.png --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
+ICON_SRC="Resources/icon-512.png"
+[ -f "Resources/icon-1024.png" ] && ICON_SRC="Resources/icon-1024.png"
+for s in 16 32 128 256 512; do
+  sips -z $s $s "$ICON_SRC" --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
+  sips -z $((s * 2)) $((s * 2)) "$ICON_SRC" --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
 done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 cp ../LICENSE "$APP/Contents/Resources/LICENSE" 2>/dev/null || true
