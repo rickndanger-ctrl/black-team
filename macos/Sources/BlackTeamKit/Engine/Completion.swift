@@ -230,6 +230,32 @@ extension Engine {
 }
 
 extension Engine {
+    /// Tool-call arguments as the conversation history may carry them: valid JSON, or "{}" in place of anything else.
+    static func historyArguments(_ raw: String) -> String {
+        guard let value = try? JSONValue.parse(raw), value != .null else { return "{}" }
+        return raw
+    }
+
+    /// The messages as a model server will accept them. A conversation saved by an older build can hold a cut-off call; it is mended on the way out.
+    static func sendable(_ messages: [JSONValue]) -> [JSONValue] {
+        messages.map { message in
+            guard message["role"]?.string == "assistant", let calls = message["tool_calls"]?.array, var fields = message.object,
+                  calls.contains(where: { historyArguments($0["function"]?["arguments"]?.string ?? "{}") != ($0["function"]?["arguments"]?.string ?? "{}") }) else { return message }
+            fields["tool_calls"] = .array(calls.map { call in
+                guard var whole = call.object, var function = call["function"]?.object else { return call }
+                function["arguments"] = .string(historyArguments(function["arguments"]?.string ?? "{}"))
+                whole["function"] = .object(function)
+                return .object(whole)
+            })
+            return .object(fields)
+        }
+    }
+
+    static func brokenArgumentsNote(cutOff: Bool) -> String {
+        cutOff ? "Error: this call was cut off at the reply length limit before its arguments were complete, so nothing ran. The arguments were not valid JSON. Send less in one call: write a shorter first part, then add the rest in further calls."
+               : "Error: the arguments were not valid JSON. Call the tool again with valid JSON."
+    }
+
     static func inlineToolCalls(_ text: String) -> (text: String, calls: [ToolCallPart]) {
         let pattern = "<tool_call>([\\s\\S]*?)</tool_call>"
         guard let regex = try? NSRegularExpression(pattern: pattern) else { return (text, []) }

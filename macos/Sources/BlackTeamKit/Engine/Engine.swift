@@ -485,7 +485,7 @@ public final class Engine: @unchecked Sendable {
                 // Allow for a cold read of everything at half the measured speed, plus slack.
                 // A cloud service answers at its own pace; five silent minutes is stuck.
                 let idleMs = cloud ? 300_000 : EText.round(max(180, min(180 + Double(expected) / max(5, memory.readSpeed / 2), 2700)) * 1000)
-                let sending = [["role": "system", "content": .string(system)]] + memory.messages
+                let sending = [["role": "system", "content": .string(system)]] + Engine.sendable(memory.messages)
                 var result: Completion
                 do {
                     var learned = 0
@@ -559,7 +559,8 @@ public final class Engine: @unchecked Sendable {
                 var calls: [ToolCallPart] = []
                 if !result.calls.isEmpty {
                     calls = result.calls.map { ToolCallPart(id: $0.id.isEmpty ? EText.hex(8) : $0.id, name: $0.name, arguments: $0.arguments.isEmpty ? "{}" : $0.arguments) }
-                    message["tool_calls"] = .array(calls.map { ["id": .string($0.id), "type": "function", "function": ["name": .string($0.name), "arguments": .string($0.arguments)]] })
+                    // The history keeps "{}" for arguments that are not JSON (a call cut off mid-way): llama-server refuses a whole request that carries one.
+                    message["tool_calls"] = .array(calls.map { ["id": .string($0.id), "type": "function", "function": ["name": .string($0.name), "arguments": .string(Engine.historyArguments($0.arguments))]] })
                 }
                 memory.messages.append(.object(message))
                 if let reported { memory.promptTokens = reported; memory.counted = memory.messages.count }
@@ -628,7 +629,7 @@ public final class Engine: @unchecked Sendable {
                     turn.event(["type": "tool_use", "name": .string(name), "output": .string(EText.prefix(redact(args?.text() ?? item.arguments), 4000))])
                     job.progress = "Using \(name)\u{2026}"; try turn.persist(force: true)
                     var outcome = args == nil
-                        ? ToolResult(output: "Error: the arguments were not valid JSON. Call the tool again with valid JSON.", log: nil, error: true)
+                        ? ToolResult(output: Engine.brokenArgumentsNote(cutOff: result.finish == "length"), log: nil, error: true)
                         : await dispatch(name, args!)
                     try checkStopped()
                     // The same call with the same arguments and the same result three times in a row is a loop. Say so, and stop the run.

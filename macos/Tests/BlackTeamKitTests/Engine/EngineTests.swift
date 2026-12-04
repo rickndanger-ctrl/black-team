@@ -203,6 +203,19 @@ final class EngineTests: XCTestCase {
         let s = try setup(); let seen = Seen()
         try await run(s, fakeModel([Step(calls: [("read", "{not json")]), Step(text: "ok")], seen: seen))
         assertMatch(seen[1]["messages"]!.array!.last!["content"]!.string!, "not valid JSON")
+        // The cut-off call itself goes back as "{}": llama-server answers HTTP 500 to a request whose history holds arguments that are not JSON.
+        let sent = seen[1]["messages"]!.array!
+        XCTAssertEqual(sent[sent.count - 2]["tool_calls"]?[0]?["function"]?["arguments"]?.string, "{}")
+        // A conversation saved with a cut-off call is mended on the way out, and a good call is left alone.
+        let old: [JSONValue] = [["role": "user", "content": "hi"],
+                                ["role": "assistant", "content": "", "tool_calls": [["id": "a", "type": "function", "function": ["name": "write", "arguments": "{\"path\":\"a\",\"content\":\"cut"]],
+                                                                                    ["id": "b", "type": "function", "function": ["name": "read", "arguments": "{\"path\":\"a\"}"]]]]]
+        let mended = Engine.sendable(old)
+        XCTAssertEqual(mended[0], old[0])
+        XCTAssertEqual(mended[1]["tool_calls"]?[0]?["function"]?["arguments"]?.string, "{}")
+        XCTAssertEqual(mended[1]["tool_calls"]?[0]?["id"]?.string, "a")
+        XCTAssertEqual(mended[1]["tool_calls"]?[1]?["function"]?["arguments"]?.string, "{\"path\":\"a\"}")
+        assertMatch(Engine.brokenArgumentsNote(cutOff: true), "cut off at the reply length limit")
         let t = try setup()
         let task = Task { try await self.run(t, fakeModel([Step(calls: [("run", ["command": "sleep 20"])]), Step(text: "never")])) }
         for _ in 0..<200 where t.events.isEmpty { await pause() }
