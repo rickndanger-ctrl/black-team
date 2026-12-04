@@ -684,7 +684,7 @@ public final class AppModel: ObservableObject {
     /// Sends a message. `false` leaves the words in the composer so nothing is lost.
     @discardableResult
     func send(_ text: String, mode: String, images given: [DraftImage]? = nil) -> Bool {
-        if sending { return false }
+        guard !sending, !connectingNativeHermes else { return false }
         sending = true
         error = nil
         defer { sending = false }

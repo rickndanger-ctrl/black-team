@@ -219,7 +219,7 @@ struct ComposerBar: View {
         // A subscription agent needs no local model, so the composer works without one.
         let available = (model.setupComplete || model.activeAgent != nil) && !model.sending && (model.pending != nil || !activeJob)
         let hasImages = kind != .agent && !model.draftImages.isEmpty
-        let canSend = available && !model.preparing && !(hasImages && model.visionNoticeShown)
+        let canSend = available && !model.preparing && !model.connectingNativeHermes && !(hasImages && model.visionNoticeShown)
             && (model.pending != nil || hasImages || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         let dynamicHeight = Self.composerHeight(for: model.pending?.message ?? text)
         VStack(alignment: .leading, spacing: 8) {
