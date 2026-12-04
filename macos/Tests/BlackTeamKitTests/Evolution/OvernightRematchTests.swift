@@ -31,6 +31,62 @@ final class OvernightRematchTests: XCTestCase {
         }
     }
 
+    private func toolReply(_ name: String, _ arguments: JSONValue, id: String) -> JSONValue {
+        ["choices": [["message": ["role": "assistant", "content": nil, "tool_calls": [[
+            "id": .string(id), "type": "function", "function": ["name": .string(name), "arguments": .string(arguments.text())]
+        ]]]]]]
+    }
+
+    private func fakeFetch(_ replies: [JSONValue], requests: ServerRequests) -> HTTPFetch {
+        { request in
+            requests.add(request)
+            let index = requests.count - 1
+            guard index < replies.count else { throw URLError(.badServerResponse) }
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (Data(replies[index].text().utf8), response)
+        }
+    }
+
+    func testBackendSolverEditsDisposableCopyAndVerifies() async throws {
+        let isolated = try IsolatedWorkspace.make(for: task()); defer { isolated.cleanup() }
+        let requests = ServerRequests()
+        let replies: [JSONValue] = [
+            toolReply("read_file", ["path": "source.txt"], id: "read"),
+            toolReply("edit_file", ["path": "source.txt", "old_text": "original", "new_text": "fixed"], id: "edit"),
+            toolReply("run_verify", [:], id: "verify"),
+            ["choices": [["message": ["role": "assistant", "content": "Fixed and verified."]]]]
+        ]
+        let solver = BackendCandidateSolver(runtime: StubRuntime(), fetch: fakeFetch(replies, requests: requests), maxTurns: 8)
+        let summary = try await solver.solve(task: task(), workspacePath: isolated.path, champion: ChampionStore(dataFolder: root).current(), candidateIndex: 1)
+        XCTAssertEqual(summary, "Fixed and verified.")
+        XCTAssertEqual(try String(contentsOfFile: isolated.path + "/source.txt", encoding: .utf8), "fixed")
+        XCTAssertEqual(try String(contentsOfFile: workspace + "/source.txt", encoding: .utf8), "original")
+        XCTAssertTrue(DeterministicVerifier().run(task(), in: isolated).passed)
+        XCTAssertTrue(requests.body(3).text().contains("passed: true"))
+        XCTAssertEqual(requests.body(0)["temperature"]?.double, 0.55)
+    }
+
+    func testBackendSolverRefusesEscapeAndProtectedEdits() async throws {
+        let isolated = try IsolatedWorkspace.make(for: task()); defer { isolated.cleanup() }
+        let outsideName = "outside-" + UUID().uuidString + ".txt"
+        let outside = URL(fileURLWithPath: isolated.path).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent(outsideName)
+        try "outside".write(to: outside, atomically: true, encoding: .utf8)
+        defer { try? FileManager.default.removeItem(at: outside) }
+        try "protected".write(toFile: isolated.path + "/Tests/FooTests.swift", atomically: true, encoding: .utf8)
+        let requests = ServerRequests()
+        let replies: [JSONValue] = [
+            toolReply("edit_file", ["path": .string("../../" + outsideName), "old_text": "outside", "new_text": "changed"], id: "escape"),
+            toolReply("edit_file", ["path": "Tests/FooTests.swift", "old_text": "protected", "new_text": "changed"], id: "test"),
+            ["choices": [["message": ["role": "assistant", "content": "Refused."]]]]
+        ]
+        let solver = BackendCandidateSolver(runtime: StubRuntime(), fetch: fakeFetch(replies, requests: requests), maxTurns: 8)
+        _ = try await solver.solve(task: task(), workspacePath: isolated.path, champion: ChampionStore(dataFolder: root).current(), candidateIndex: 0)
+        XCTAssertEqual(try String(contentsOf: outside, encoding: .utf8), "outside")
+        XCTAssertEqual(try String(contentsOfFile: isolated.path + "/Tests/FooTests.swift", encoding: .utf8), "protected")
+        XCTAssertTrue(requests.body(1).text().contains("Path escapes"))
+        XCTAssertTrue(requests.body(2).text().contains("Protected test files"))
+    }
+
     func testCaptureRedactsSecretsBeforeWriting() throws {
         let store = TraceCaptureStore(dataFolder: root)
         let secret = "sk-abcdefghijklmnopqrstuvwx"

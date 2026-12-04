@@ -3,17 +3,21 @@ import AppKit
 import WebKit
 import BlackTeamKit
 
-/// The native WKWebView state for the Browser tab, kept alive on the model so it survives tab switches and the
-/// sidebar being collapsed and reopened.
+/// One browser tab's native WKWebView state: kept alive on the owning `InspectorBrowserModel` so it survives
+/// tab switches and the sidebar being collapsed and reopened.
 @MainActor
-final class InspectorBrowserModel: ObservableObject {
-    @Published var urlString = "http://localhost:3000"
-    @Published var canGoBack = false
-    @Published var canGoForward = false
-    /// Owned lazily so the model's `browser` tool works on the very first call even if the Browser tab
-    /// has not finished mounting in SwiftUI yet (eliminates "The Browser tab is not open." failures).
+final class BrowserTabState: Identifiable {
+    let id: String
+    var urlString = ""
+    var title = ""
+    var canGoBack = false
+    var canGoForward = false
+    /// Bumped on every snapshot/navigation; a `click_ref`/`fill_ref` with a `snapshot_id` from an older value is rejected as stale.
+    var snapshotId = 0
     private var ownedWebView: WKWebView?
     var webView: WKWebView? { ownedWebView }
+
+    init(id: String) { self.id = id }
 
     func ensureWebView() -> WKWebView {
         if let existing = ownedWebView { return existing }
@@ -21,9 +25,63 @@ final class InspectorBrowserModel: ObservableObject {
         ownedWebView = view
         return view
     }
+}
 
-    /// Loads `raw`, auto-prepending `http://` for localhost/127.0.0.1 and `https://` otherwise.
-    func load(_ raw: String) {
+/// Up to 4 tabs (`tab-1`...`tab-4`) of native WKWebView state, driven by the model's `browser` tool and shown in
+/// the Right Inspector Sidebar's Browser tab. `tab-1` is the default active tab shown in the sidebar; up to 3
+/// more run in the background (their WKWebViews are never mounted in SwiftUI) and keep loading even while the
+/// sidebar is collapsed.
+@MainActor
+final class InspectorBrowserModel: ObservableObject {
+    static let maxTabs = 4
+    static let defaultTab = "tab-1"
+
+    /// Tabs currently open, in the order they were created. Always contains at least `tab-1`.
+    @Published private(set) var tabOrder: [String] = [InspectorBrowserModel.defaultTab]
+    /// The tab shown in the sidebar's web view.
+    @Published var activeTabId = InspectorBrowserModel.defaultTab
+    private var tabs: [String: BrowserTabState] = [InspectorBrowserModel.defaultTab: BrowserTabState(id: InspectorBrowserModel.defaultTab)]
+
+    /// The address bar text for the active tab, bound to by `BrowserTab`'s `TextField`.
+    @Published var urlString = "http://localhost:3000"
+    @Published var canGoBack = false
+    @Published var canGoForward = false
+
+    var webView: WKWebView? { tabs[activeTabId]?.webView }
+    var hasMultipleTabs: Bool { tabOrder.count > 1 }
+
+    func title(_ tabId: String) -> String { tabs[tabId]?.title ?? "" }
+    func url(_ tabId: String) -> String { tabs[tabId]?.urlString ?? "" }
+
+    /// The tab for `id`, creating it (and a backing `BrowserTabState`) on first use.
+    private func state(_ id: String) -> BrowserTabState {
+        if let existing = tabs[id] { return existing }
+        let created = BrowserTabState(id: id)
+        tabs[id] = created
+        if !tabOrder.contains(id) { tabOrder.append(id) }
+        return created
+    }
+
+    /// Refreshes the published `urlString`/`canGoBack`/`canGoForward` the sidebar's toolbar reads, from whichever
+    /// tab is active, after a tab switch or a background tab's navigation finished.
+    private func syncActivePublished() {
+        let active = state(activeTabId)
+        urlString = active.urlString.isEmpty ? urlString : active.urlString
+        canGoBack = active.canGoBack
+        canGoForward = active.canGoForward
+    }
+
+    func selectTab(_ id: String) {
+        activeTabId = id
+        syncActivePublished()
+    }
+
+    func ensureWebView(_ tabId: String? = nil) -> WKWebView { state(tabId ?? activeTabId).ensureWebView() }
+
+    /// Loads `raw` into `tabId` (default the active tab), auto-prepending `http://` for localhost/127.0.0.1 and
+    /// `https://` otherwise.
+    func load(_ raw: String, tabId: String? = nil) {
+        let id = tabId ?? activeTabId
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         var text = trimmed
@@ -31,40 +89,96 @@ final class InspectorBrowserModel: ObservableObject {
             text = (text.hasPrefix("localhost") || text.hasPrefix("127.0.0.1")) ? "http://\(text)" : "https://\(text)"
         }
         guard let url = URL(string: text) else { return }
-        urlString = text
-        ensureWebView().load(URLRequest(url: url))
+        let tab = state(id)
+        tab.urlString = text
+        if id == activeTabId { urlString = text }
+        tab.ensureWebView().load(URLRequest(url: url))
     }
 
     func goBack() { webView?.goBack() }
     func goForward() { webView?.goForward() }
     func reload() { webView?.reload() }
 
-    /// Runs one `BrowserCommand` from the model's `browser` tool against this tab's WKWebView.
+    /// Called by `InspectorWebView.Coordinator` once the active tab's own navigation finishes.
+    func navigationFinished(_ tabId: String, url: String?, title: String?, canGoBack: Bool, canGoForward: Bool) {
+        let tab = state(tabId)
+        if let url { tab.urlString = url }
+        if let title { tab.title = title }
+        tab.canGoBack = canGoBack
+        tab.canGoForward = canGoForward
+        if tabId == activeTabId { syncActivePublished() }
+    }
+
+    /// Runs one `BrowserCommand` from the model's `browser` tool against the right tab's WKWebView.
     func runBrowserCommand(_ command: BrowserCommand) async throws -> String {
+        let tabId = command.tabId ?? activeTabId
         switch command.action {
         case "open":
             guard let url = command.url, !url.isEmpty else { return "Give a url to open." }
-            load(url)
-            await waitForLoad()
-            return try await describePage()
-        case "read":
-            return try await describePage()
+            load(url, tabId: tabId)
+            await waitForLoad(tabId)
+            return try await indexedSnapshot(tabId)
+        case "read", "snapshot":
+            return try await indexedSnapshot(tabId)
+        case "search":
+            guard let query = command.query, !query.isEmpty else { return "Give a search query." }
+            return try await search(query, tabId: tabId)
+        case "open_many":
+            guard let urls = command.urls, !urls.isEmpty else { return "Give up to 4 urls." }
+            return try await openMany(urls)
+        case "tabs":
+            return listTabs()
+        case "close":
+            guard let target = command.tabId else { return "Give a tab_id to close." }
+            return closeTab(target)
         case "click":
-            return try await evalClick(selector: command.selector, text: command.text)
+            return try await evalClick(selector: command.selector, text: command.text, tabId: tabId)
+        case "click_ref":
+            guard let ref = command.ref else { return "Give a ref number from the last snapshot." }
+            return try await clickRef(ref, snapshotId: command.snapshotId, tabId: tabId)
         case "type":
-            return try await evalType(selector: command.selector, text: command.text)
+            return try await evalType(selector: command.selector, text: command.text, tabId: tabId)
+        case "fill_ref":
+            guard let ref = command.ref else { return "Give a ref number from the last snapshot." }
+            return try await fillRef(ref, text: command.text ?? "", submit: command.submit == true, snapshotId: command.snapshotId, tabId: tabId)
         case "eval":
             guard let script = command.script, !script.isEmpty else { return "Give a script to run." }
-            return try await evalScript(script)
+            return try await evalScript(script, tabId: tabId)
         default:
-            return "Unknown browser action \(command.action). Use open, read, click, type or eval."
+            return "Unknown browser action \(command.action). Use open, read, snapshot, search, open_many, tabs, close, click_ref, fill_ref or eval."
         }
+    }
+
+    // MARK: Tabs
+
+    private func listTabs() -> String {
+        tabOrder.map { id in
+            let tab = state(id)
+            let marker = id == activeTabId ? "*" : " "
+            return "\(marker)\(id)  \(tab.title.isEmpty ? "(untitled)" : tab.title)  \(tab.urlString)"
+        }.joined(separator: "\n")
+    }
+
+    private func closeTab(_ id: String) -> String {
+        guard tabOrder.contains(id) else { return "No tab \(id) is open." }
+        guard id != Self.defaultTab else {
+            // tab-1 is the default tab shown in the sidebar; "closing" it clears it instead of removing the slot.
+            let tab = state(id)
+            tab.webView?.loadHTMLString("", baseURL: nil)
+            tab.urlString = ""; tab.title = ""
+            if id == activeTabId { urlString = "" }
+            return "Cleared \(id)."
+        }
+        tabs.removeValue(forKey: id)
+        tabOrder.removeAll { $0 == id }
+        if activeTabId == id { selectTab(Self.defaultTab) }
+        return "Closed \(id)."
     }
 
     /// Polls `isLoading` up to 10s. The web view has no awaitable "load finished" of its own here, so this is
     /// the simplest correct wait that does not require adding a second navigation delegate.
-    private func waitForLoad() async {
-        let webView = ensureWebView()
+    private func waitForLoad(_ tabId: String) async {
+        let webView = ensureWebView(tabId)
         let deadline = Date().addingTimeInterval(10)
         // Give WKWebView a brief moment to flip `isLoading` to true after `load(_:)` starts.
         try? await Task.sleep(nanoseconds: 150_000_000)
@@ -73,39 +187,179 @@ final class InspectorBrowserModel: ObservableObject {
         }
     }
 
+    /// Waits briefly for any in-flight navigation/DOM settle after a click or fill, without requiring a
+    /// full `isLoading` cycle (many clicks only mutate the DOM, they don't navigate).
+    private func waitForSettle(_ tabId: String) async {
+        await waitForLoad(tabId)
+        try? await Task.sleep(nanoseconds: 200_000_000)
+    }
+
     private static func jsString(_ text: String) -> String {
         text.replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "'", with: "\\'")
             .replacingOccurrences(of: "\n", with: "\\n")
     }
 
-    private func describePage() async throws -> String {
-        let webView = ensureWebView()
+    // MARK: Set-of-mark indexed snapshot
+
+    /// Tags up to 40 visible interactive elements in the live DOM with `data-bt-ref="1..N"` and
+    /// `data-bt-snap="<snapshotId>"`, then returns `Tab: <id> | Snapshot: <id>` plus the page text and the
+    /// indexed element list, in the exact shape `click_ref`/`fill_ref` expect to be given back a ref number.
+    private func indexedSnapshot(_ tabId: String) async throws -> String {
+        let tab = state(tabId)
+        let webView = tab.ensureWebView()
+        tab.snapshotId += 1
+        let snapshotId = tab.snapshotId
         let script = """
         (function() {
-          var links = Array.from(document.querySelectorAll('a,button')).slice(0, 30).map(function(el, i) {
-            var t = (el.innerText || el.textContent || '').trim().replace(/\\s+/g, ' ').slice(0, 60);
-            return (i + 1) + '. ' + (t || '(no text)');
-          }).join('\\n');
+          var snap = '\(snapshotId)';
+          var selector = 'a,button,input,textarea,select,[role="button"],[role="link"],[role="textbox"]';
+          var nodes = Array.from(document.querySelectorAll(selector)).filter(function(el) {
+            var r = el.getBoundingClientRect();
+            var style = window.getComputedStyle(el);
+            return r.width > 0 && r.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
+          }).slice(0, 40);
+          var elements = nodes.map(function(el, i) {
+            var ref = i + 1;
+            el.setAttribute('data-bt-ref', String(ref));
+            el.setAttribute('data-bt-snap', snap);
+            var tag = el.tagName.toLowerCase();
+            var role = (el.getAttribute('role') || '').toLowerCase();
+            var kind = tag === 'input' ? ('input:' + (el.getAttribute('type') || 'text')) : (role || tag);
+            var label = (el.innerText || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.value || '').trim().replace(/\\s+/g, ' ').slice(0, 60);
+            var value = (tag === 'input' || tag === 'textarea') ? (el.value || '') : null;
+            return { ref: ref, kind: kind, label: label, value: value };
+          });
           return JSON.stringify({
             title: document.title || '',
             url: location.href,
             text: (document.body ? document.body.innerText : '').slice(0, 3500),
-            links: links
+            elements: elements
           });
         })();
         """
         guard let raw = try await webView.evaluateJavaScript(script) as? String,
               let data = raw.data(using: .utf8),
-              let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: String] else {
+              let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return "Could not read the page."
         }
-        let title = parsed["title"] ?? "", url = parsed["url"] ?? "", text = parsed["text"] ?? "", links = parsed["links"] ?? ""
-        return "Title: \(title)\nURL: \(url)\n\nText:\n\(text)\n\nClickable (a, button):\n\(links.isEmpty ? "(none)" : links)"
+        let title = parsed["title"] as? String ?? "", url = parsed["url"] as? String ?? "", text = parsed["text"] as? String ?? ""
+        tab.title = title; tab.urlString = url
+        if tabId == activeTabId { syncActivePublished() }
+        let elements = parsed["elements"] as? [[String: Any]] ?? []
+        let lines = elements.map { element -> String in
+            let ref = element["ref"] as? Int ?? 0, kind = element["kind"] as? String ?? "", label = element["label"] as? String ?? ""
+            let value = element["value"] as? String
+            let valuePart = value.map { " (value: \"\($0)\")" } ?? ""
+            return "[\(ref)] [\(kind)] \"\(label)\"\(valuePart)"
+        }
+        let elementsText = lines.isEmpty ? "(none)" : lines.joined(separator: "\n")
+        return "Tab: \(tabId) | Snapshot: \(snapshotId)\nTitle: \(title)\nURL: \(url)\n\nText:\n\(text)\n\nInteractive Elements (use click_ref / fill_ref with ref number):\n\(elementsText)"
     }
 
-    private func evalClick(selector: String?, text: String?) async throws -> String {
-        let webView = ensureWebView()
+    /// Loads a DuckDuckGo HTML search (clean, fast, no CAPTCHA) and returns the indexed snapshot of the results.
+    private func search(_ query: String, tabId: String) async throws -> String {
+        guard let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else { return "Could not encode that query." }
+        load("https://html.duckduckgo.com/html/?q=\(encoded)", tabId: tabId)
+        await waitForLoad(tabId)
+        return try await indexedSnapshot(tabId)
+    }
+
+    /// Opens up to 4 URLs concurrently across tabs (creating or reusing background tabs), waits for all loads
+    /// in parallel, and returns one compact digest: URL, title, the first 1200 characters of text, and the tab it loaded into.
+    private func openMany(_ urls: [String]) async throws -> String {
+        let targets = Array(urls.prefix(Self.maxTabs))
+        // Assigns tab-1..tab-N in order, reusing whichever of those slots already exist.
+        let assigned: [(url: String, tabId: String)] = targets.enumerated().map { index, url in (url, "tab-\(index + 1)") }
+        for (url, tabId) in assigned { load(url, tabId: tabId) }
+        await withTaskGroup(of: Void.self) { group in
+            for (_, tabId) in assigned { group.addTask { await self.waitForLoad(tabId) } }
+        }
+        var digests: [String] = []
+        for (url, tabId) in assigned {
+            let tab = state(tabId)
+            let script = "JSON.stringify({title: document.title || '', url: location.href, text: (document.body ? document.body.innerText : '').slice(0, 1200)})"
+            guard let raw = try? await tab.ensureWebView().evaluateJavaScript(script) as? String,
+                  let data = raw.data(using: .utf8),
+                  let parsed = try? JSONSerialization.jsonObject(with: data) as? [String: String] else {
+                digests.append("[\(tabId)] \(url) \u{2014} could not read the page.")
+                continue
+            }
+            let title = parsed["title"] ?? "", finalUrl = parsed["url"] ?? url, text = parsed["text"] ?? ""
+            tab.title = title; tab.urlString = finalUrl
+            digests.append("[\(tabId)] \(finalUrl)\nTitle: \(title)\n\(text)")
+        }
+        if assigned.contains(where: { $0.tabId == activeTabId }) { syncActivePublished() }
+        return digests.joined(separator: "\n\n\u{2014}\u{2014}\u{2014}\n\n")
+    }
+
+    // MARK: Click / fill by ref
+
+    private func requireFreshSnapshot(_ tab: BrowserTabState, _ snapshotId: String?) -> String? {
+        guard let snapshotId, !snapshotId.isEmpty else { return nil }
+        guard String(tab.snapshotId) == snapshotId else {
+            return "Snapshot is stale \u{2014} call browser read/snapshot first."
+        }
+        return nil
+    }
+
+    private func clickRef(_ ref: Int, snapshotId: String?, tabId: String) async throws -> String {
+        let tab = state(tabId)
+        if let stale = requireFreshSnapshot(tab, snapshotId) { return stale }
+        let webView = tab.ensureWebView()
+        let script = """
+        (function() {
+          var el = document.querySelector('[data-bt-ref="\(ref)"]');
+          if (!el) return 'No element with ref \(ref) in the current snapshot.';
+          el.click();
+          return 'Clicked ref \(ref).';
+        })();
+        """
+        let result = try await webView.evaluateJavaScript(script)
+        let message = (result as? String) ?? "Click attempted."
+        await waitForSettle(tabId)
+        return "\(message)\n\n\(try await indexedSnapshot(tabId))"
+    }
+
+    /// Sets the matched element's value through the native `HTMLInputElement`/`HTMLTextAreaElement` prototype
+    /// setter (not the overridden instance property), so a React/Vue controlled input notices the change, then
+    /// dispatches `input` and `change`. Optionally submits the form or sends Enter.
+    private func fillRef(_ ref: Int, text: String, submit: Bool, snapshotId: String?, tabId: String) async throws -> String {
+        let tab = state(tabId)
+        if let stale = requireFreshSnapshot(tab, snapshotId) { return stale }
+        let webView = tab.ensureWebView()
+        let value = Self.jsString(text)
+        let script = """
+        (function() {
+          var el = document.querySelector('[data-bt-ref="\(ref)"]');
+          if (!el) return 'No element with ref \(ref) in the current snapshot.';
+          var proto = el.tagName.toLowerCase() === 'textarea' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+          var setter = Object.getOwnPropertyDescriptor(proto, 'value');
+          if (setter && setter.set) { setter.set.call(el, '\(value)'); } else { el.value = '\(value)'; }
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+          if (\(submit ? "true" : "false")) {
+            var form = el.form;
+            if (form && typeof form.requestSubmit === 'function') { form.requestSubmit(); }
+            else if (form) { form.submit(); }
+            else {
+              el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
+              el.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
+            }
+          }
+          return 'Filled ref \(ref).';
+        })();
+        """
+        let result = try await webView.evaluateJavaScript(script)
+        let message = (result as? String) ?? "Fill attempted."
+        await waitForSettle(tabId)
+        return "\(message)\n\n\(try await indexedSnapshot(tabId))"
+    }
+
+    // MARK: Legacy selector/text actions (kept for backwards compatibility)
+
+    private func evalClick(selector: String?, text: String?, tabId: String) async throws -> String {
+        let webView = state(tabId).ensureWebView()
         let sel = Self.jsString(selector ?? ""), needle = Self.jsString((text ?? "").lowercased())
         let script = """
         (function() {
@@ -130,11 +384,11 @@ final class InspectorBrowserModel: ObservableObject {
         return (result as? String) ?? "Click attempted."
     }
 
-    /// Focuses the matched element, sets its value, and dispatches `input`/`change`. The task's `BrowserCommand`
-    /// has no explicit submit flag, so this does not try to guess a form submission; the model can follow up
-    /// with a `click` on the submit button, or an `eval` that calls `form.submit()`, when one is needed.
-    private func evalType(selector: String?, text: String?) async throws -> String {
-        let webView = ensureWebView()
+    /// Focuses the matched element, sets its value, and dispatches `input`/`change`. The legacy `type` action has
+    /// no explicit submit flag, so this does not try to guess a form submission; use `fill_ref` with `submit: true`,
+    /// or follow up with a `click`/`click_ref` on the submit button.
+    private func evalType(selector: String?, text: String?, tabId: String) async throws -> String {
+        let webView = state(tabId).ensureWebView()
         guard let selector, !selector.isEmpty else { return "Give a selector to type into." }
         let sel = Self.jsString(selector), value = Self.jsString(text ?? "")
         let script = """
@@ -153,8 +407,8 @@ final class InspectorBrowserModel: ObservableObject {
         return (result as? String) ?? "Type attempted."
     }
 
-    private func evalScript(_ script: String) async throws -> String {
-        let webView = ensureWebView()
+    private func evalScript(_ script: String, tabId: String) async throws -> String {
+        let webView = state(tabId).ensureWebView()
         let result = try await webView.evaluateJavaScript(script)
         if let dict = result as? [String: Any], let data = try? JSONSerialization.data(withJSONObject: dict), let text = String(data: data, encoding: .utf8) { return text }
         if let list = result as? [Any], let data = try? JSONSerialization.data(withJSONObject: list), let text = String(data: data, encoding: .utf8) { return text }
@@ -414,6 +668,12 @@ private struct BrowserTab: View {
                     .overlay(RoundedRectangle(cornerRadius: 6).stroke(theme.line, lineWidth: 1))
             }
             .padding(.horizontal, 16).padding(.top, 12)
+            if browser.hasMultipleTabs {
+                HStack(spacing: 6) {
+                    ForEach(browser.tabOrder, id: \.self) { tabId in tabChip(tabId) }
+                }
+                .padding(.horizontal, 16).padding(.top, 8)
+            }
             HStack(spacing: 6) {
                 chip("localhost:3000"); chip("localhost:5173"); chip("google.com")
             }
@@ -429,11 +689,25 @@ private struct BrowserTab: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(theme.field)
             } else {
-                InspectorWebView(browser: browser).frame(maxWidth: .infinity, maxHeight: .infinity)
+                InspectorWebView(browser: browser).id(browser.activeTabId).frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
         .onAppear { urlField = browser.urlString }
         .onChange(of: browser.urlString) { _, next in urlField = next }
+    }
+
+    /// A subtle compact chip for one open tab, shown in the toolbar only once more than one tab is open.
+    private func tabChip(_ tabId: String) -> some View {
+        let selected = tabId == browser.activeTabId
+        let title = browser.title(tabId)
+        return Button { browser.selectTab(tabId) } label: {
+            Text(title.isEmpty ? tabId : title).font(BTFont.mono(10.5)).lineLimit(1)
+                .foregroundStyle(selected ? theme.ink : theme.muted)
+                .padding(.horizontal, 9).frame(height: 22).frame(maxWidth: 110)
+                .background(RoundedRectangle(cornerRadius: 11).fill(selected ? theme.surface : theme.field))
+                .overlay(RoundedRectangle(cornerRadius: 11).stroke(selected ? theme.accent : theme.line, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
     }
 
     private func toolbarButton(_ symbol: String, enabled: Bool, action: @escaping () -> Void) -> some View {
@@ -455,32 +729,33 @@ private struct BrowserTab: View {
     }
 }
 
-/// The real AppKit `WKWebView`, bound to the persistent `InspectorBrowserModel` so it keeps its page across tab
-/// switches and sidebar collapse/expand.
+/// The real AppKit `WKWebView` for the active tab, bound to the persistent `InspectorBrowserModel` so it keeps
+/// its page across tab switches and sidebar collapse/expand. `BrowserTab` gives this view `.id(activeTabId)`,
+/// so SwiftUI makes a fresh one (mounting that tab's own already-loading `WKWebView`) whenever the active tab changes.
 private struct InspectorWebView: NSViewRepresentable {
     let browser: InspectorBrowserModel
 
     func makeNSView(context: Context) -> WKWebView {
+        let tabId = browser.activeTabId
         let alreadyLoaded = browser.webView != nil
-        let view = browser.ensureWebView()
+        let view = browser.ensureWebView(tabId)
         view.navigationDelegate = context.coordinator
-        if !alreadyLoaded, let url = URL(string: browser.urlString) { view.load(URLRequest(url: url)) }
+        if !alreadyLoaded, let url = URL(string: browser.url(tabId)), !browser.url(tabId).isEmpty { view.load(URLRequest(url: url)) }
         return view
     }
 
     func updateNSView(_ nsView: WKWebView, context: Context) {}
 
-    func makeCoordinator() -> Coordinator { Coordinator(browser: browser) }
+    func makeCoordinator() -> Coordinator { Coordinator(browser: browser, tabId: browser.activeTabId) }
 
     final class Coordinator: NSObject, WKNavigationDelegate {
         let browser: InspectorBrowserModel
-        init(browser: InspectorBrowserModel) { self.browser = browser }
+        let tabId: String
+        init(browser: InspectorBrowserModel, tabId: String) { self.browser = browser; self.tabId = tabId }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
             Task { @MainActor in
-                if let url = webView.url?.absoluteString { browser.urlString = url }
-                browser.canGoBack = webView.canGoBack
-                browser.canGoForward = webView.canGoForward
+                browser.navigationFinished(tabId, url: webView.url?.absoluteString, title: webView.title, canGoBack: webView.canGoBack, canGoForward: webView.canGoForward)
             }
         }
     }

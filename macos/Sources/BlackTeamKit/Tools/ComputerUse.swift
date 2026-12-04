@@ -13,13 +13,32 @@ public struct BrowserCommand: Equatable, Sendable {
     public var selector: String?
     public var text: String?
     public var script: String?
+    /// Which tab this command targets; nil means the default active tab ("tab-1").
+    public var tabId: String?
+    /// The `data-bt-ref` index of an element from the most recent indexed snapshot, for `click_ref` / `fill_ref`.
+    public var ref: Int?
+    /// The snapshot a `ref` was read from; when given, a stale snapshot is rejected instead of silently clicking the wrong element.
+    public var snapshotId: String?
+    /// The search text for the `search` action.
+    public var query: String?
+    /// Up to four URLs to open concurrently for `open_many`.
+    public var urls: [String]?
+    /// Whether `fill_ref` should submit the form / send Enter after setting the value.
+    public var submit: Bool?
 
-    public init(action: String, url: String? = nil, selector: String? = nil, text: String? = nil, script: String? = nil) {
+    public init(action: String, url: String? = nil, selector: String? = nil, text: String? = nil, script: String? = nil,
+                tabId: String? = nil, ref: Int? = nil, snapshotId: String? = nil, query: String? = nil, urls: [String]? = nil, submit: Bool? = nil) {
         self.action = action
         self.url = url
         self.selector = selector
         self.text = text
         self.script = script
+        self.tabId = tabId
+        self.ref = ref
+        self.snapshotId = snapshotId
+        self.query = query
+        self.urls = urls
+        self.submit = submit
     }
 }
 

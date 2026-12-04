@@ -296,16 +296,16 @@ public final class Engine: @unchecked Sendable {
         var limits = Engine.budgets(memory.readSpeed, contextWindow, cloud: cloud)
         let resultLimit = LimitBox(limits.resultChars)
         let mapper = graph()
+        // A member run that must not change files (a driver's read-only delegation) is not offered, and cannot call, the tools that do.
+        // A read-only scheduled run is held to the same rule, which also covers saving a skill and the browser.
+        let readOnly = thread.value["readOnly"]?.bool == true || unattended?.permission == .readOnly
         let tools = try Tools(workspace: workspace, artifacts: artifacts, undoDir: undoDir, home: home, deny: [stateDir], limit: { resultLimit.value }, ask: ask,
-                              signal: stop, useRtk: useRtk, graph: mapper, graphDir: mapper.isEmpty ? "" : stateDir + "/graphs", unattended: unattended?.permission)
+                              signal: stop, useRtk: useRtk, graph: mapper, graphDir: mapper.isEmpty ? "" : stateDir + "/graphs", unattended: unattended?.permission, browserReadOnly: readOnly)
         // The todo list belongs to the tools; a saved one is put back through the todo tool.
         if !memory.todo.isEmpty { _ = await tools.call("todo", ["items": .array(memory.todo.map { ["text": .string($0.text), "done": .bool($0.done)] })]) }
         let vault = cloudThread ? nil : self.vault
         let remembers = vault != nil
         var schemas = tools.schemas.array ?? []
-        // A member run that must not change files (a driver's read-only delegation) is not offered, and cannot call, the tools that do.
-        // A read-only scheduled run is held to the same rule, which also covers saving a skill.
-        let readOnly = thread.value["readOnly"]?.bool == true || unattended?.permission == .readOnly
         let changing: Set<String> = ["edit", "write", "run", "publish", "save_skill"]
         if readOnly { schemas = schemas.filter { !changing.contains($0["function"]?["name"]?.string ?? "") } }
         if room != nil { schemas += RoomTools.schemas }
@@ -317,14 +317,18 @@ public final class Engine: @unchecked Sendable {
         if hasDesktopUI && !readOnly {
             schemas += Tools.DESKTOP_SCHEMAS
         } else if hasDesktopUI {
-            schemas.append(Tools.BROWSER_SCHEMA)
+            // Read-only: the browser is offered without click/click_ref/type/fill_ref/eval, and `computer` (which only
+            // touches the mouse/keyboard) is not offered at all.
+            schemas.append(Tools.BROWSER_SCHEMA_READONLY)
         }
         // Core memory is read once per conversation and then left alone, so the cached prompt stays valid.
         if let vault, memory.core == nil { memory.core = vault.core() }
         var system = Engine.SYSTEM(workspace, cloud: cloud)
         if !mapper.isEmpty { system += "\nThe map tool knows this code: ask it which files and functions matter before reading many files. It answers with paths and line numbers." }
-        if hasDesktopUI {
-            system += "\nYou have a live in-harness `browser` tool shown in the right sidebar (open URLs, read page text and links, click elements, type into inputs, or run JS) and a `computer` tool (list macOS windows, open apps, capture screenshots, click, scroll, type, and send hotkeys)."
+        if hasDesktopUI && !readOnly {
+            system += "\nYou have a live in-harness multi-tab `browser` tool shown in the right sidebar (open URLs or search the web, read an indexed snapshot of a page's text and interactive elements, click or fill an element by its [N] ref, open several URLs at once across tabs, or run JS) and a `computer` tool (list macOS windows, open apps, capture screenshots, click, scroll, type, and send hotkeys)."
+        } else if hasDesktopUI {
+            system += "\nYou have a live in-harness multi-tab `browser` tool shown in the right sidebar, read-only for this run: open URLs or search the web, read an indexed snapshot of a page's text and interactive elements, open several URLs at once across tabs, or list/close tabs. It cannot click, type, or run script, and there is no `computer` tool."
         }
         if remembers {
             system += "\nYou have a memory that lasts across conversations. Use recall when a task refers to earlier work or to the user's preferences, and remember to save a lasting fact once you have verified it."

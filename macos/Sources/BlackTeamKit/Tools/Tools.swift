@@ -94,8 +94,24 @@ public final class Tools: @unchecked Sendable {
 
     // The in-harness browser (sandboxed to the Right Inspector Sidebar's own WKWebView, never the system) and native
     // desktop control. Offered separately from SCHEMAS/call so a model that only knows the file tools is unaffected.
-    public static let BROWSER_SCHEMA: JSONValue = entry("browser", "Drive the in-harness Browser tab: open a page, read its text and links, click, type, or run script. Sandboxed to that one web view.",
-        param(["action": ["type": "string", "enum": ["open", "read", "click", "type", "eval"]], "url": ["type": "string"], "selector": ["type": "string", "description": "CSS selector"], "text": ["type": "string"], "script": ["type": "string"]], ["action"]))
+    private static let browserReadOnlyActions = ["open", "read", "snapshot", "search", "open_many", "tabs", "close"]
+    private static let browserAllActions = browserReadOnlyActions + ["click", "click_ref", "type", "fill_ref", "eval"]
+    private static func browserParams(_ actions: [String]) -> [String: JSONValue] {
+        ["action": ["type": "string", "enum": .array(actions.map { .string($0) })],
+         "url": ["type": "string"], "selector": ["type": "string", "description": "CSS selector"], "text": ["type": "string"], "script": ["type": "string"],
+         "tab_id": ["type": "string", "description": "Target tab, e.g. tab-1..tab-4; default tab-1"],
+         "ref": ["type": "integer", "description": "The [N] element index from the last indexed snapshot, for click_ref / fill_ref"],
+         "snapshot_id": ["type": "string", "description": "The Snapshot id from the last indexed snapshot; rejects a click_ref/fill_ref against a stale page"],
+         "query": ["type": "string", "description": "Search text for the search action"],
+         "urls": ["type": "array", "items": ["type": "string"], "description": "Up to 4 URLs to open concurrently, for open_many"],
+         "submit": ["type": "boolean", "description": "For fill_ref: submit the form / send Enter after setting the value"]]
+    }
+    /// Every browser action, for a run that may change pages.
+    public static let BROWSER_SCHEMA: JSONValue = entry("browser", "Drive the in-harness multi-tab Browser (up to 4 tabs): open a page, read an indexed snapshot of its text and interactive elements, click or fill an element by its [N] ref, search the web, open several URLs at once, or run script. Sandboxed to its own web views.",
+        param(browserParams(browserAllActions), ["action"]))
+    /// Read-only actions only: no click, click_ref, type, fill_ref, or eval. Offered instead of `BROWSER_SCHEMA` when the run must not change anything.
+    public static let BROWSER_SCHEMA_READONLY: JSONValue = entry("browser", "Drive the in-harness multi-tab Browser (up to 4 tabs) read-only: open a page, read an indexed snapshot of its text and interactive elements, search the web, open several URLs at once, or list/close tabs. This run cannot click, type, or run script.",
+        param(browserParams(browserReadOnlyActions), ["action"]))
     public static let COMPUTER_SCHEMA: JSONValue = entry("computer", "Control this Mac's screen, mouse and keyboard: list windows, open an app, take a screenshot, click, scroll, type or send a hotkey. Clicking, typing and hotkeys need Accessibility permission and the user's approval.",
         param(["action": ["type": "string", "enum": ["list_windows", "open_app", "screenshot", "click", "double_click", "right_click", "scroll", "type", "hotkey"]],
                "name": ["type": "string", "description": "App name, for open_app"], "x": ["type": "number"], "y": ["type": "number"],
@@ -117,6 +133,8 @@ public final class Tools: @unchecked Sendable {
     private let graph: String, graphDir: String
     /// How a scheduled (unattended) run is held: nil is the usual interactive rule (only risky commands ask).
     private let unattended: UnattendedPermission?
+    /// True when this run must not change pages: `browser` click/click_ref/type/fill_ref/eval are rejected at dispatch time, whatever schema the model was shown.
+    private let browserReadOnly: Bool
     private let lock = NSLock()
     private var todoItems: [TodoItem] = []
     private var stale = false
@@ -152,8 +170,9 @@ public final class Tools: @unchecked Sendable {
     public static func findProgram(_ name: String) -> String? { lookUpProgram(name) }
 
     /// graph: the graphify executable, when installed; its map of the workspace is kept under graphDir, not in the project.
-    public init(workspace: String, artifacts: String, undoDir: String, home: String = NSHomeDirectory(), owner: String = "The user", deny: [String] = [], limit: @escaping @Sendable () -> Int = { 8000 }, ask: @escaping Ask = { _ in "deny" }, signal: CancelSignal? = nil, useRtk: Bool = true, graph: String = "", graphDir: String = "", unattended: UnattendedPermission? = nil) throws {
+    public init(workspace: String, artifacts: String, undoDir: String, home: String = NSHomeDirectory(), owner: String = "The user", deny: [String] = [], limit: @escaping @Sendable () -> Int = { 8000 }, ask: @escaping Ask = { _ in "deny" }, signal: CancelSignal? = nil, useRtk: Bool = true, graph: String = "", graphDir: String = "", unattended: UnattendedPermission? = nil, browserReadOnly: Bool = false) throws {
         self.unattended = unattended
+        self.browserReadOnly = browserReadOnly
         guard let realRoot = PathUtil.realpath(workspace) else { throw BlackTeamError("ENOENT: no such file or directory: \(workspace)") }
         guard let realHome = PathUtil.realpath(home) else { throw BlackTeamError("ENOENT: no such file or directory: \(home)") }
         root = realRoot
@@ -202,6 +221,49 @@ public final class Tools: @unchecked Sendable {
         guard !number.isNaN else { return fallback }
         let floored = floor(max(-1e12, min(1e12, number)))
         return floored == 0 ? fallback : Int(floored)
+    }
+
+    // MARK: Fuzzy typo recovery
+
+    /// Case-insensitive + Levenshtein-distance filenames near `path`'s basename, from its own directory (or a
+    /// shallow listing of `workspace` when that directory is missing). Used to turn a file-not-found into a
+    /// "Did you mean" hint so a local model self-corrects a voice-dictation typo instead of looping.
+    public static func fuzzyFileCandidates(for path: String, in workspace: String, limit: Int = 3) -> [String] {
+        let wanted = PathUtil.basename(path)
+        guard !wanted.isEmpty else { return [] }
+        let dir = PathUtil.dirname(PathUtil.resolve(workspace, path))
+        let searchDir = PathUtil.exists(dir) ? dir : workspace
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: searchDir) else { return [] }
+        let wantedLower = wanted.lowercased()
+        let scored = names.compactMap { name -> (String, Int)? in
+            guard name != wanted else { return nil }
+            let distance = levenshtein(wantedLower, name.lowercased())
+            return distance <= 2 ? (name, distance) : nil
+        }.sorted { $0.1 == $1.1 ? $0.0 < $1.0 : $0.1 < $1.1 }
+        return scored.prefix(limit).map(\.0)
+    }
+
+    /// Bounded edit distance between two short strings (filenames), case already normalized by the caller.
+    private static func levenshtein(_ a: String, _ b: String) -> Int {
+        let a = Array(a), b = Array(b)
+        if a.isEmpty { return b.count }
+        if b.isEmpty { return a.count }
+        var previous = Array(0...b.count)
+        var current = [Int](repeating: 0, count: b.count + 1)
+        for i in 1...a.count {
+            current[0] = i
+            for j in 1...b.count {
+                let cost = a[i - 1] == b[j - 1] ? 0 : 1
+                current[j] = min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + cost)
+            }
+            swap(&previous, &current)
+        }
+        return previous[b.count]
+    }
+
+    private func typoHint(for path: String) -> String {
+        let candidates = Tools.fuzzyFileCandidates(for: path, in: root)
+        return candidates.isEmpty ? "" : "\nDid you mean: \(candidates.joined(separator: ", "))?"
     }
 
     // MARK: Undo
@@ -280,7 +342,11 @@ public final class Tools: @unchecked Sendable {
 
     private func read(_ args: [String: JSONValue]) throws -> ToolResult {
         let file = try resolve(args["path"])
-        let info = try PathUtil.statThrowing(file)
+        let info: FileStat
+        do { info = try PathUtil.statThrowing(file) } catch {
+            if isMissing(error) { throw fail("No such file or folder." + typoHint(for: args["path"]?.string ?? file)) }
+            throw error
+        }
         if !info.isFile { throw fail("Not a file. Use list for folders.") }
         if info.size > 5 * 1024 * 1024 { throw fail("File is over 5 MB. Use search, or run with head/tail.") }
         var all = PathUtil.splitLines(try PathUtil.readText(file))
@@ -357,7 +423,11 @@ public final class Tools: @unchecked Sendable {
         let file = try resolve(args["path"], write: true)
         if let declined = await confirmChange("edit", file) { return declined }
         guard let old = args["old"]?.string, !old.isEmpty, let next = args["new"]?.string else { throw fail("Give old and new text.") }
-        let text = try PathUtil.readText(file)
+        let text: String
+        do { text = try PathUtil.readText(file) } catch {
+            if isMissing(error) { throw fail("No such file or folder." + typoHint(for: args["path"]?.string ?? file)) }
+            throw error
+        }
         // Occurrences are counted left to right without overlap, as split() does.
         let bytes = Data(text.utf8), needle = Data(old.utf8)
         var count = 0, first: Range<Data.Index>?
@@ -497,6 +567,9 @@ public final class Tools: @unchecked Sendable {
     /// every `browser` action and `computer`'s `list_windows`/`open_app`/`screenshot` run at once; the rest of
     /// `computer` (mouse/keyboard) asks first, the same way a risky shell command does.
     public func callDesktop(_ name: String, _ args: JSONValue? = nil) async -> ToolResult {
+        if browserReadOnly, name == "computer" {
+            return ToolResult(output: "Error: this run is read-only, so computer is not available.", log: "computer blocked (read-only)", error: true)
+        }
         guard let schema = Tools.DESKTOP_SCHEMAS.first(where: { $0["function"]?["name"]?.string == name }) else {
             return ToolResult(output: "Unknown tool \(name). Tools: browser, computer.", log: nil, error: true)
         }
@@ -507,8 +580,17 @@ public final class Tools: @unchecked Sendable {
         return await computerTool(action, arguments)
     }
 
+    /// Actions that change a page or run arbitrary script; rejected outright when `browserReadOnly` is set, even if
+    /// the model was somehow given a schema that still lists them (a mismatched cached schema, a hand-rolled call).
+    private static let browserChanging: Set<String> = ["click", "click_ref", "type", "fill_ref", "eval"]
+
     private func browserTool(_ action: String, _ args: [String: JSONValue]) async -> ToolResult {
-        let command = BrowserCommand(action: action, url: args["url"]?.string, selector: args["selector"]?.string, text: args["text"]?.string, script: args["script"]?.string)
+        if browserReadOnly, Tools.browserChanging.contains(action) {
+            return ToolResult(output: "Error: this run is read-only, so browser \(action) is not available. Use open, read, snapshot, search, open_many, tabs, or close.", log: "browser \(action) blocked (read-only)", error: true)
+        }
+        let command = BrowserCommand(action: action, url: args["url"]?.string, selector: args["selector"]?.string, text: args["text"]?.string, script: args["script"]?.string,
+                                      tabId: args["tab_id"]?.string, ref: args["ref"]?.int, snapshotId: args["snapshot_id"]?.string,
+                                      query: args["query"]?.string, urls: args["urls"]?.array?.compactMap(\.string), submit: args["submit"]?.bool)
         do {
             let output = try await BrowserBridge.shared.run(command)
             return ToolResult(output: output, log: "browser \(action)")
