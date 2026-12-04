@@ -346,7 +346,7 @@ struct ComposerBar: View {
         .accessibilityLabel("Code engine")
     }
 
-    /// "Fast ▾" / "Balanced ▾" / "Deep ▾": the current depth from `AppModel.paceWords`.
+    /// "Fast ▾" / "Deep ▾" / "Extended ▾": the current depth from `AppModel.paceWords`.
     private var thinkingMenu: some View {
         let current = drafts.draft(model.draftKey).mode
         return Menu {

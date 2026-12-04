@@ -3,7 +3,9 @@ import Foundation
 // The thinking level, chosen with the reply length: one choice that trades time for care.
 // Local servers that know these fields (llama.cpp with a thinking-capable model) honour them;
 // others ignore unknown fields, so the request still works everywhere.
-private let efforts: [String: String] = ["balanced": "medium", "deep": "high", "extended": "xhigh"]
+// "balanced" sends "low": Qwen 4's chat template accepts only low, high and xhigh, and llama.cpp answers 400 to "medium".
+// The window no longer offers Balanced, but schedules, rooms and the phone still send it.
+private let efforts: [String: String] = ["balanced": "low", "deep": "high", "extended": "xhigh"]
 private let budgets: [String: Double] = ["balanced": 512, "deep": 1024, "extended": 2048]
 
 /// Fields to merge into a chat request for the given mode ("fast", "balanced", "deep", "extended").

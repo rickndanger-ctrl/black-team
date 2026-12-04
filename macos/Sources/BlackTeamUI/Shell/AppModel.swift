@@ -41,7 +41,7 @@ struct HarnessCardInfo: Equatable, Identifiable {
 /// The words in the composer, kept per conversation so they survive moving around the app.
 struct Draft: Equatable {
     var message = ""
-    var mode = "balanced"
+    var mode = "deep"
     /// Prepared pictures, held in memory until the message is sent (they are lost when the app closes).
     var images: [DraftImage] = []
 }
@@ -51,8 +51,9 @@ final class DraftStore: ObservableObject {
     static let defaultModeKey = "black-team-default-mode"
 
     static var defaultMode: String {
-        let stored = UserDefaults.standard.string(forKey: defaultModeKey) ?? "balanced"
-        return ["fast", "balanced", "deep", "extended"].contains(stored) ? stored : "balanced"
+        // Balanced was taken off the menu (2026-12-04); a default saved as Balanced reads as Deep.
+        let stored = UserDefaults.standard.string(forKey: defaultModeKey) ?? "deep"
+        return ["fast", "deep", "extended"].contains(stored) ? stored : "deep"
     }
 
     func draft(_ key: String) -> Draft { items[key] ?? Draft(message: "", mode: Self.defaultMode) }
