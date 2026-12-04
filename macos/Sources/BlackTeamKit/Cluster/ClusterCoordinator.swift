@@ -224,8 +224,8 @@ public actor ClusterCoordinator {
     // MARK: Live guest lending
 
     private func startLiveGuestLending(lendGiB: Double) async throws {
-        guard let rpcExecutable = Self.locateRPCServerExecutable() else {
-            throw BlackTeamError("llama-rpc-server was not found. Install the Black Team runtime, or place llama-rpc-server in ~/.local/bin or /opt/homebrew/bin.")
+        guard let rpcExecutable = try Self.locateRPCServerExecutable() else {
+            throw BlackTeamError("No cluster RPC worker was found. Set BLACK_TEAM_CLUSTER_RPC_EXECUTABLE to its executable path, or place llama-rpc-server in ~/.local/bin or /opt/homebrew/bin.")
         }
         let rpcPort = try await reserveLoopbackPort()
         let process = GuestRPCProcess(executable: rpcExecutable, port: rpcPort)
@@ -284,7 +284,13 @@ public actor ClusterCoordinator {
     private static func localMacName() -> String { ProcessInfo.processInfo.hostName }
     #endif
 
-    private static func locateRPCServerExecutable() -> String? {
+    static func locateRPCServerExecutable(environment: [String: String] = ProcessInfo.processInfo.environment) throws -> String? {
+        if let path = environment["BLACK_TEAM_CLUSTER_RPC_EXECUTABLE"], !path.isEmpty {
+            guard path.hasPrefix("/"), !path.utf8.contains(0), isExecutableFile(path) else {
+                throw BlackTeamError("BLACK_TEAM_CLUSTER_RPC_EXECUTABLE must name an executable file using its absolute path.")
+            }
+            return path
+        }
         if let found = RuntimeInstaller.rpcServerExecutable(beside: "") { return found }
         let homebrew = "/opt/homebrew/bin/llama-rpc-server"
         return FileManager.default.isExecutableFile(atPath: homebrew) ? homebrew : nil

@@ -19,8 +19,7 @@ import Musl
 
 // MARK: - Guest RPC process (loopback only)
 
-/// Launches `llama-rpc-server` bound strictly to 127.0.0.1, with no cache flag, so no model bytes
-/// are ever written to the guest's disk or exposed off-loopback.
+/// Launches the llama.cpp RPC worker, including builds named `ggml-rpc-server`, on 127.0.0.1 without a disk cache.
 public actor GuestRPCProcess {
     private let executable: String
     private let port: Int
