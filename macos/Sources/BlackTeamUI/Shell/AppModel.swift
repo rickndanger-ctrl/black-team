@@ -140,6 +140,10 @@ public final class AppModel: ObservableObject {
     let imageCache = NSCache<NSString, NSImage>()
     /// How long each finished assistant reply took, keyed by message id ("Worked 4s" in the footer badge).
     @Published var turnDurations: [String: TimeInterval] = [:]
+    /// The Agent Gym / Overnight Rematch panel's champion, history, captured tasks, and last report.
+    @Published var evolution: EvolutionSnapshot?
+    @Published var evolutionError: String?
+    @Published var evolutionBusy = false
 
     private var lastRuntimeError = ""
     private var loops: [Task<Void, Never>] = []
@@ -676,6 +680,52 @@ public final class AppModel: ObservableObject {
     func cancel() {
         _ = backend.cancel()
         Task { await refresh() }
+    }
+
+    // MARK: Agent Gym / Overnight Rematch (Evolution/, App/BackendEvolution.swift)
+
+    func loadEvolution() {
+        evolution = backend.evolutionSnapshot()
+    }
+
+    /// Bookmarks a failed (or otherwise worth-replaying) assistant turn for the overnight rematch.
+    func saveToRematch(_ message: ChatMessage) {
+        let all = messages
+        let precedingUser = all.firstIndex(where: { $0.id == message.id }).flatMap { index in all[..<index].last(where: \.isUser) }
+        guard let last = precedingUser ?? all.last(where: \.isUser) else { return }
+        let workspace = activeProject?.workspace ?? FileManager.default.homeDirectoryForCurrentUser.path
+        do {
+            try backend.captureRematchTask(title: String(last.content.prefix(80)), prompt: last.content, workspacePath: workspace,
+                                            verifyCommand: "", split: .dev, failureReason: message.error)
+            loadEvolution()
+            notice = "Saved to Overnight Rematch."
+        } catch { evolutionError = plainMessage(error) }
+    }
+
+    func captureRematchTask(title: String, prompt: String, workspacePath: String, verifyCommand: String, split: RematchSplit) {
+        do {
+            try backend.captureRematchTask(title: title, prompt: prompt, workspacePath: workspacePath, verifyCommand: verifyCommand, split: split)
+            loadEvolution()
+        } catch { evolutionError = plainMessage(error) }
+    }
+
+    func deleteRematchTask(id: String) {
+        do { try backend.deleteRematchTask(id: id); loadEvolution() } catch { evolutionError = plainMessage(error) }
+    }
+
+    func runOvernightRematchNow() {
+        guard !evolutionBusy else { return }
+        evolutionBusy = true
+        evolutionError = nil
+        Task {
+            do { _ = try await backend.runOvernightRematchNow() } catch { evolutionError = plainMessage(error) }
+            evolutionBusy = false
+            loadEvolution()
+        }
+    }
+
+    func rollbackChampion(toVersion version: Int) {
+        do { _ = try backend.rollbackChampion(toVersion: version); loadEvolution() } catch { evolutionError = plainMessage(error) }
     }
 
     /// "Roll back this task": puts back the files the subscription agent changed in that run. The reply then reads "Rolled back".

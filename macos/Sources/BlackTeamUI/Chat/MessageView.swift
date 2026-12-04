@@ -119,7 +119,12 @@ struct MessageView: View, Equatable {
             UpdateControl(model: model, agent: agent).padding(.top, 10)
         }
         if canRetry, ["error", "interrupted"].contains(message.state) {
-            Button("Retry") { model.retryLast() }.buttonStyle(.btSecondary).disabled(busy).padding(.top, 10)
+            HStack(spacing: 14) {
+                Button("Retry") { model.retryLast() }.buttonStyle(.btSecondary).disabled(busy)
+                Button("Save to Rematch") { model.saveToRematch(message) }
+                    .buttonStyle(.plain).font(BTFont.mono(10.5)).foregroundStyle(theme.muted).disabled(busy)
+            }
+            .padding(.top, 10)
         }
         if message.run != nil, !message.isUser, !busy, !message.rollbackNote.isEmpty, !message.rollbackReady, !message.rolledBack {
             note(message.rollbackNote)

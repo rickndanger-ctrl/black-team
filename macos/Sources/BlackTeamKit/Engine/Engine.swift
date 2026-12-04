@@ -335,6 +335,11 @@ public final class Engine: @unchecked Sendable {
             if memory.skills == nil { memory.skills = skills.index(workspace: workspace)?.text ?? "" }
             if let text = memory.skills, !text.isEmpty { system += "\n\n" + text }
         }
+        // Lessons the overnight rematch has earned (Evolution/ChampionStore.swift): only once they have been promoted.
+        let champion = ChampionStore(dataFolder: stateDir).current()
+        if !champion.playbookAdditions.isEmpty {
+            system += "\n\n## Learned Workspace Playbook (Champion v\(champion.version))\n" + champion.playbookAdditions.map { "- \($0)" }.joined(separator: "\n")
+        }
         let offered = schemas
         let dispatch: (String, JSONValue) async -> ToolResult = { name, given in
             let args = ToolArguments.coerced(name, given, in: offered)

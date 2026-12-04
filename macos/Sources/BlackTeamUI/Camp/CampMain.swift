@@ -85,6 +85,7 @@ struct CampMain: View {
         case .models:
             ModelSection(model: model)
             InstantClusterPanel(model: model)
+            EvolutionPanel(model: model)
             ModelListPanel(model: model)
             FoundModelsPanel(model: model, finder: model.finder)
             StarterPanel(model: model, starter: model.starter).onAppear { model.starter.load(model.backend) }
