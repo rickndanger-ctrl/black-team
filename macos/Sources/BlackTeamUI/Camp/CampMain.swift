@@ -20,18 +20,26 @@ struct CampMain: View {
             VStack(alignment: .leading, spacing: 0) {
                 CampTopBar(model: model)
                 if model.campPage == .chat {
-                    VStack(alignment: .leading, spacing: 0) {
-                        ClusterLockBanner(model: model)
-                        Banners(model: model, camp: true)
-                        JobNotice(model: model)
-                        if let approval = model.status?.job?.approval { DecisionCard(model: model, approval: approval) }
-                        ChatPage(model: model)
+                    HStack(alignment: .top, spacing: 0) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            ClusterLockBanner(model: model)
+                            Banners(model: model, camp: true)
+                            JobNotice(model: model)
+                            if let approval = model.status?.job?.approval { DecisionCard(model: model, approval: approval) }
+                            ChatPage(model: model)
+                        }
+                        .padding(.horizontal, 28)
+                        .padding(.top, 12)
+                        .padding(.bottom, 18)
+                        .frame(maxWidth: 880, maxHeight: .infinity, alignment: .top)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        if model.rightSidebarVisible {
+                            RightInspectorSidebar(model: model)
+                                .frame(width: 380)
+                                .transition(.move(edge: .trailing).combined(with: .opacity))
+                        }
                     }
-                    .padding(.horizontal, 28)
-                    .padding(.top, 12)
-                    .padding(.bottom, 18)
-                    .frame(maxWidth: 880, maxHeight: .infinity, alignment: .top)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .animation(.easeOut(duration: 0.18), value: model.rightSidebarVisible)
                 } else {
                     PageScroll {
                         VStack(alignment: .leading, spacing: 0) {
@@ -126,11 +134,21 @@ struct CampTopBar: View {
             Spacer(minLength: 0)
             modeSwitch
             Spacer(minLength: 0)
-            Button { model.showHelp = true } label: {
-                Text("? Help").font(BTFont.body(12, .medium)).foregroundStyle(theme.muted)
+            HStack(spacing: 10) {
+                Button { model.rightSidebarVisible.toggle() } label: {
+                    Image(systemName: "sidebar.right").font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(model.rightSidebarVisible ? theme.accent : theme.muted)
+                        .frame(width: 28, height: 28).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Toggle inspector")
+                .accessibilityLabel("Toggle inspector")
+                Button { model.showHelp = true } label: {
+                    Text("? Help").font(BTFont.body(12, .medium)).foregroundStyle(theme.muted)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Help")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Help")
         }
         .padding(.horizontal, 16)
         .frame(height: 48)

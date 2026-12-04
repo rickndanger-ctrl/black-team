@@ -6,6 +6,9 @@ import BlackTeamKit
 public enum CommandPage: String { case overview, diagnostics }
 public enum CampPage: String { case chat, models, harnesses, settings, room, memory, plugins, dsh, servers }
 
+/// The two tabs of the Right Inspector Sidebar.
+enum InspectorTab: String { case code, browser }
+
 /// One line of "Recent activity": a launch or a model start or stop in this session.
 struct ActivityEvent: Equatable, Identifiable {
     let id = UUID()
@@ -102,6 +105,9 @@ public final class AppModel: ObservableObject {
     @Published var showConfig = false
     @Published var showHelp = false
     @Published var sidebarVisible = true
+    @Published var rightSidebarVisible = false
+    @Published var inspectorTab: InspectorTab = .code
+    let inspectorBrowser = InspectorBrowserModel()
     @Published var selectedHarness = "chat"
     @Published var events: [ActivityEvent] = []
     @Published var log: [String] = []
@@ -130,6 +136,8 @@ public final class AppModel: ObservableObject {
     /// The subscription agents found on this Mac, read with the status.
     @Published var agentsInstalled: Set<AgentService> = []
     let imageCache = NSCache<NSString, NSImage>()
+    /// How long each finished assistant reply took, keyed by message id ("Worked 4s" in the footer badge).
+    @Published var turnDurations: [String: TimeInterval] = [:]
 
     private var lastRuntimeError = ""
     private var loops: [Task<Void, Never>] = []
@@ -137,6 +145,7 @@ public final class AppModel: ObservableObject {
     private var refreshAgain = false
     private var lastStatusAt = Date.distantPast
     private var statusScheduled = false
+    private var activeTurnStart: (threadId: String, startedAt: Date)?
 
     // MARK: Start
 
@@ -226,6 +235,19 @@ public final class AppModel: ObservableObject {
         guard let id = threadId else { return }
         let next = backend.thread(id)
         if next != thread { thread = next }
+        updateTurnTiming(id)
+    }
+
+    /// Tracks how long the visible turn has been running, and captures the elapsed time once the reply finishes
+    /// (for the "Worked Xs" footer badge). Only the first measurement for a message id is kept.
+    private func updateTurnTiming(_ id: String) {
+        if activity != nil {
+            if activeTurnStart?.threadId != id { activeTurnStart = (id, Date()) }
+        }
+        guard let last = messages.last(where: { !$0.isUser }), last.state == "done", turnDurations[last.id] == nil,
+              let start = activeTurnStart, start.threadId == id else { return }
+        turnDurations[last.id] = Date().timeIntervalSince(start.startedAt)
+        activeTurnStart = nil
     }
 
     /// Asks the Backend what a send from here would do. The Backend decides again when a message is really sent.

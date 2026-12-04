@@ -35,11 +35,12 @@ struct MessageView: View, Equatable {
         }
     }
 
-    /// Right-aligned, shrink-wrapped to its text, up to 540 points wide — no "YOU" header, no border.
+    /// Right-aligned, tightly shrink-wrapped to its text, capped at 480pt for long messages — no "YOU" header, no border.
     private var userBubble: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text(message.content.isEmpty ? (message.state == "writing" ? "\u{2026}" : "No response text.") : message.content)
                 .btBody(13, 1.8, theme.ink).textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
             if !message.images.isEmpty {
                 ImagePreviews(items: message.images.map { PreviewItem(id: $0.id, name: $0.name, image: model.sentImage(threadId: threadId, $0)) })
                     .padding(.top, 10)
@@ -49,9 +50,9 @@ struct MessageView: View, Equatable {
                     .font(BTFont.mono(10)).tracking(0.4).foregroundStyle(theme.faint).padding(.top, 10)
             }
         }
-        .padding(.horizontal, 16).padding(.vertical, 11)
-        .frame(maxWidth: 540, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(theme.surface2))
+        .padding(.horizontal, 15).padding(.vertical, 10)
+        .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(theme.surface2))
+        .frame(maxWidth: 480, alignment: .trailing)
         .accessibilityElement(children: .contain)
     }
 
@@ -80,10 +81,10 @@ struct MessageView: View, Equatable {
                     .font(BTFont.mono(10)).tracking(0.4).foregroundStyle(theme.faint).padding(.top, 10)
                     .help(message.recalled.map { "\($0.title): \($0.text)" }.joined(separator: "\n"))
             }
-            if let context = message.context { ContextNote(info: context) }
             if !message.changes.isEmpty { ChangesView(changes: message.changes, busy: busy) { model.undo($0) }.padding(.top, 14) }
             if !message.events.isEmpty { WorkLogView(events: message.events).padding(.top, 14) }
             ForEach(message.artifacts) { file in FileCard(file: file, model: model).padding(.top, 14) }
+            if message.state == "done" { WorkSummaryBadge(message: message, model: model) }
             footer
         }
         .padding(.vertical, 8)
@@ -209,6 +210,59 @@ private struct RollBackControl: View {
                 } message: {
                     Text("The files this task changed go back to how they were before it ran. Files it created are removed.")
                 }
+        }
+    }
+}
+
+/// Antigravity-style "Worked 4s · N files changed · N tools" line under a finished assistant reply. Clicking it opens
+/// the Right Inspector Sidebar straight to Live Code.
+private struct WorkSummaryBadge: View {
+    let message: ChatMessage
+    unowned let model: AppModel
+    @Environment(\.btTheme) private var theme
+
+    /// The real measured duration, or an estimate from the reply's own speed meter when it wasn't captured live.
+    private var duration: TimeInterval? {
+        if let measured = model.turnDurations[message.id] { return measured }
+        guard let meter = message.meter, meter.write > 0, let used = meter.used else { return nil }
+        return Double(used) / Double(meter.write)
+    }
+
+    private var durationLabel: String? {
+        guard let duration, duration > 0 else { return nil }
+        let total = Int(duration.rounded())
+        if total < 60 { return "Worked \(total)s" }
+        return "Worked \(total / 60)m \(total % 60)s"
+    }
+
+    private var changedCount: Int { Set(message.changes.map(\.path)).count }
+
+    var body: some View {
+        if durationLabel != nil || changedCount > 0 || message.toolActions > 0 {
+            Button {
+                model.inspectorTab = .code
+                model.rightSidebarVisible = true
+            } label: {
+                HStack(spacing: 6) {
+                    if let durationLabel {
+                        Image(systemName: "clock").font(.system(size: 9))
+                        Text(durationLabel)
+                    }
+                    if changedCount > 0 {
+                        if durationLabel != nil { Text("\u{00B7}") }
+                        Image(systemName: "doc.text").font(.system(size: 9))
+                        Text("\(changedCount) file\(changedCount == 1 ? "" : "s") changed")
+                    }
+                    if message.toolActions > 0 {
+                        if durationLabel != nil || changedCount > 0 { Text("\u{00B7}") }
+                        Text("\(message.toolActions) tool\(message.toolActions == 1 ? "" : "s")")
+                    }
+                }
+                .font(BTFont.mono(10.5)).foregroundStyle(theme.faint)
+                .padding(.top, 10)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel((durationLabel ?? "") + (changedCount > 0 ? " \(changedCount) files changed" : "") + (message.toolActions > 0 ? " \(message.toolActions) tools" : ""))
         }
     }
 }
