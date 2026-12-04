@@ -532,6 +532,26 @@ public final class AppModel: ObservableObject {
         } catch { self.error = plainMessage(error) }
     }
 
+    func setPinned(_ id: String, _ pinned: Bool) async {
+        do { try backend.setThreadPinned(id, pinned: pinned); await refresh() } catch { self.error = plainMessage(error) }
+    }
+
+    func move(_ id: String, toProject project: String?) async {
+        do { try backend.moveThread(id, toProject: project); await refresh() } catch { self.error = plainMessage(error) }
+    }
+
+    /// "New project…" from a conversation's menu: makes the project and puts that conversation in it.
+    func createProject(name: String, moving id: String) async {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        do {
+            let made = try backend.createProject(name: trimmed)
+            try backend.moveThread(id, toProject: made.id)
+            await refresh()
+            notice = "Created \(made.name) and moved the conversation into it."
+        } catch { self.error = plainMessage(error); await refresh() }
+    }
+
     func rename(_ id: String, to title: String) async {
         do { try backend.renameThread(id, title: title); await refresh() } catch { self.error = plainMessage(error) }
     }

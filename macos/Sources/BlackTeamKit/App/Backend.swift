@@ -336,6 +336,33 @@ public final class Backend: @unchecked Sendable {
         changed()
     }
 
+    /// Pins a conversation to the top of the sidebar, or lets it go.
+    public func setThreadPinned(_ id: String, pinned: Bool) throws {
+        guard let thread = history.get(id) else { throw BlackTeamError("Conversation not found.") }
+        lock.lock(); let running = active != nil && job?.threadId == id; lock.unlock()
+        if running { throw BlackTeamError("Wait for the running task to finish, or stop it, before pinning this conversation.") }
+        try history.save(pinned ? thread.setting("pinned", .bool(true)) : thread.setting("pinned", nil))
+        changed()
+    }
+
+    /// Moves a conversation into a project, or out of every project when `project` is nil. Its Code work then happens in
+    /// that project's folder. A conversation already sent to a cloud model cannot go into a project kept on this Mac only.
+    public func moveThread(_ id: String, toProject project: String?) throws {
+        guard let thread = history.get(id) else { throw BlackTeamError("Conversation not found.") }
+        lock.lock()
+        let running = active != nil && job?.threadId == id
+        let target = project.flatMap { wanted in projects.first { $0.id == wanted } }
+        lock.unlock()
+        if running { throw BlackTeamError("Wait for the running task to finish, or stop it, before moving this conversation.") }
+        guard let project else { try history.save(thread.setting("project", nil)); changed(); return }
+        guard let target else { throw BlackTeamError("That project no longer exists.") }
+        if thread["privacy"]?.string == "cloud", !target.cloudAllowed {
+            throw BlackTeamError("\(target.name) is kept on this Mac only, and this conversation has used a cloud model. Allow cloud models for the project first, or pick another.")
+        }
+        try history.save(thread.setting("project", .string(project)))
+        changed()
+    }
+
     func persist(_ thread: JSONValue) throws {
         try history.save(thread)
         changed()
