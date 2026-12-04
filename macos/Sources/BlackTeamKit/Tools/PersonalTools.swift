@@ -14,13 +14,15 @@ public struct PersonalTools: Sendable {
         schema("mail_list", "List recent Mail messages.", ["mailbox": string, "limit": ["type": "integer"], "unread_only": ["type": "boolean"], "query": string]),
         schema("mail_read", "Read a matching Mail message.", ["subject_or_query": string, "mailbox": string], ["subject_or_query"]),
         schema("mail_draft", "Create an email draft for review; never send it.", ["to": string, "subject": string, "body": string], ["to", "subject", "body"]),
+        schema("mail_send", "Send email after explicit user approval.", ["to": string, "subject": string, "body": string], ["to", "subject", "body"]),
+        schema("calendar_add", "Create a calendar event after explicit user approval. Dates must be ISO 8601 with a timezone.", ["title": string, "start_iso": string, "end_iso": string, "calendar_name": string, "notes": string], ["title", "start_iso"]),
         schema("calendar_agenda", "List upcoming calendar events.", ["days": ["type": "integer"]]),
         schema("reminders_list", "List open reminders.", [:]),
         schema("reminders_add", "Add a reminder.", ["title": string, "list_name": string], ["title"])
     ]
     public static let readOnlySchemas = schemas.filter { !isMutating($0["function"]?["name"]?.string ?? "") }
     public static func isPersonalTool(_ name: String) -> Bool { schemas.contains { $0["function"]?["name"]?.string == name } }
-    public static func isMutating(_ name: String) -> Bool { name == "mail_draft" || name == "reminders_add" }
+    public static func isMutating(_ name: String) -> Bool { ["mail_draft", "mail_send", "calendar_add", "reminders_add"].contains(name) }
 
     /// A literal expressed as quoted chunks and character constants; no user text becomes code.
     public static func appleScriptString(_ value: String) -> String {
@@ -43,9 +45,17 @@ public struct PersonalTools: Sendable {
         guard Self.isPersonalTool(name) else { return ToolResult(output: "Error: unknown personal tool.", log: nil, error: true) }
         if readOnly && Self.isMutating(name) { return ToolResult(output: "Error: this job is read-only, so \(name) is not available.", log: nil, error: true) }
         if let refusal = ToolArguments.refusal(name, arguments, in: Self.schemas) { return ToolResult(output: refusal, log: nil, error: true) }
+        let mandatoryApproval = name == "mail_send" || name == "calendar_add"
+        if mandatoryApproval && approval == nil {
+            return ToolResult(output: "Error: explicit user approval is required.", log: nil, error: true)
+        }
         if Self.isMutating(name), let approval {
-            let choice = await approval(ApprovalRequest(command: "\(name) \(arguments.text())", description: name == "mail_draft" ? "Create this email draft for review?" : "Add this reminder?"))
-            if choice != "once" { return ToolResult(output: "Error: not approved.", log: nil, error: true) }
+            let command: String
+            if name == "mail_send" {
+                command = "Send email\nTo: \(arguments["to"]?.string ?? "")\nSubject: \(arguments["subject"]?.string ?? "")\nBody:\n\(arguments["body"]?.string ?? "")"
+            } else { command = "\(name) \(arguments.text())" }
+            let choice = await approval(ApprovalRequest(command: command, description: name == "mail_send" ? "Approve sending this email?" : name == "calendar_add" ? "Approve adding this calendar event?" : name == "mail_draft" ? "Create this email draft for review?" : "Add this reminder?"))
+            if choice != "once" { return ToolResult(output: "Error: not approved.", log: "\(name) declined", error: true) }
         }
         func literal(_ key: String, _ fallback: String = "") -> String { Self.appleScriptString(arguments[key]?.string ?? fallback) }
         let script: String
@@ -104,6 +114,41 @@ public struct PersonalTools: Sendable {
                 activate
             end tell
             return "Draft opened in Mail for review."
+            """
+        case "mail_send":
+            script = """
+            if application "Mail" is not running then error "MAIL_NOT_RUNNING"
+            tell application "Mail"
+                set outgoingMessage to make new outgoing message with properties {subject:\(literal("subject")), content:\(literal("body")), visible:false}
+                tell outgoingMessage to make new to recipient at end of to recipients with properties {address:\(literal("to"))}
+                send outgoingMessage
+            end tell
+            return "Message sent."
+            """
+        case "calendar_add":
+            let formatter = ISO8601DateFormatter()
+            func parseDate(_ value: String) -> Date? {
+                formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+                if let date = formatter.date(from: value) { return date }
+                formatter.formatOptions = [.withInternetDateTime]
+                return formatter.date(from: value)
+            }
+            guard let start = parseDate(arguments["start_iso"]?.string ?? "") else { return ToolResult(output: "Error: start_iso must be an ISO 8601 date with timezone.", log: nil, error: true) }
+            let end: Date
+            if let endText = arguments["end_iso"]?.string {
+                guard let parsed = parseDate(endText), parsed > start else { return ToolResult(output: "Error: end_iso must be a valid ISO 8601 date after start_iso.", log: nil, error: true) }
+                end = parsed
+            } else { end = start.addingTimeInterval(3600) }
+            let target = arguments["calendar_name"]?.string == nil ? "first calendar whose writable is true" : "calendar \(literal("calendar_name"))"
+            script = """
+            set epochNow to (do shell script "date +%s") as integer
+            set startDate to (current date) + (\(Int(start.timeIntervalSince1970)) - epochNow)
+            set endDate to startDate + \(Int(end.timeIntervalSince(start)))
+            tell application "Calendar"
+                set targetCalendar to \(target)
+                tell targetCalendar to make new event with properties {summary:\(literal("title")), start date:startDate, end date:endDate, description:\(literal("notes"))}
+            end tell
+            return "Event added."
             """
         case "calendar_agenda":
             let days = max(1, min(30, arguments["days"]?.int ?? 7))

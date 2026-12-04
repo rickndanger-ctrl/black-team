@@ -320,6 +320,7 @@ public final class Engine: @unchecked Sendable {
         let hasDesktopUI = BrowserBridge.shared.handler != nil
         if personal {
             schemas.append(readOnly ? Tools.BROWSER_SCHEMA_READONLY : Tools.BROWSER_SCHEMA)
+            if hasDesktopUI && !readOnly { schemas.append(Tools.COMPUTER_SCHEMA) }
         } else if hasDesktopUI && !readOnly {
             schemas += Tools.DESKTOP_SCHEMAS
         } else if hasDesktopUI {
@@ -329,7 +330,7 @@ public final class Engine: @unchecked Sendable {
         }
         // Core memory is read once per conversation and then left alone, so the cached prompt stays valid.
         if let vault, memory.core == nil { memory.core = vault.core() }
-        var system = personal ? "You are Black Team Personal, a private local personal assistant running on this Mac. You help triage emails, check calendars and reminders, research online, remember important personal details in the local Vault, and draft email replies. Never send emails automatically — only create drafts for review." : Engine.SYSTEM(workspace, cloud: cloud)
+        var system = personal ? "You are Black Team Personal, a private local personal assistant running on this Mac. Use this escalation ladder: (1) native personal tools mail_list, mail_read, mail_draft, mail_send (triggers 1-tap approval), calendar_agenda, calendar_add, reminders_list, reminders_add; (2) four-tab browser search, open_many, snapshot, click_ref, fill_ref; (3) native desktop computer open_app, inspect_ui, then click_el or type_el with expect verification; (4) Vault recall and remember, and schedule_task. Be persistent and goal-oriented. Follow multi-step workflows all the way to completion: gather facts first, execute the next concrete action, verify results, and only report done once the goal is actually achieved or cleanly awaiting approval. When asked to send an email, call mail_send directly so the user gets the 1-tap approval card instead of stopping at a draft and claiming you cannot send." : Engine.SYSTEM(workspace, cloud: cloud)
         if !personal && !mapper.isEmpty { system += "\nThe map tool knows this code: ask it which files and functions matter before reading many files. It answers with paths and line numbers." }
         if !personal && hasDesktopUI && !readOnly {
             system += "\nYou have a live in-harness multi-tab `browser` tool shown in the right sidebar (open URLs or search the web, read an indexed snapshot of a page's text and interactive elements, click or fill an element by its [N] ref, open several URLs at once across tabs, or run JS) and a `computer` tool (list macOS windows, open apps, capture screenshots, click, scroll, type, and send hotkeys)."
@@ -355,8 +356,8 @@ public final class Engine: @unchecked Sendable {
             let args = ToolArguments.coerced(name, given, in: offered)
             if (readOnly && changing.contains(name)) || (unattended != nil && name == "schedule_task") { return ToolResult(output: "Error: this job is read-only, so \(name) is not available.", log: nil, error: true) }
             if personal {
-                if PersonalTools.isPersonalTool(name) { return await personalTools.call(name, args, readOnly: readOnly, approval: unattended?.permission == .ask ? ask : nil) }
-                let allowed = name == "browser" || (remembers && (name == "remember" || name == "recall")) || (name == "schedule_task" && unattended == nil && !readOnly)
+                if PersonalTools.isPersonalTool(name) { return await personalTools.call(name, args, readOnly: readOnly, approval: (name == "mail_send" || name == "calendar_add" || unattended?.permission == .ask) ? ask : nil) }
+                let allowed = name == "browser" || (name == "computer" && hasDesktopUI && !readOnly) || (remembers && (name == "remember" || name == "recall")) || (name == "schedule_task" && unattended == nil && !readOnly)
                 if !allowed { return ToolResult(output: "Error: tool is not available in Personal mode.", log: nil, error: true) }
             }
             if let room, RoomTools.names.contains(name) {

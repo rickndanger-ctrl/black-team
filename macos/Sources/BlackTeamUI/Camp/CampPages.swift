@@ -1,4 +1,6 @@
 import SwiftUI
+import AppKit
+import ApplicationServices
 import BlackTeamKit
 
 // Plugins ("Tools & workspace"), DSH sessions and Servers & access (Companion.jsx, AgentPanels.jsx, MobileApp.jsx).
@@ -36,10 +38,32 @@ struct FieldText: View {
 struct PluginsPage: View {
     @ObservedObject var model: AppModel
     @Environment(\.btTheme) private var theme
-
+    @State private var connectionNote: String?
+    @State private var connectingApp: String?
+    @State private var axTrusted: Bool = AXIsProcessTrusted()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            WorkCard(label: "PERSONAL CONNECTIONS", title: "Connect your Mac apps") {
+                CardText("Grant one-time macOS permissions so Personal mode can read Mail, Calendar, Reminders, create/send approved emails, and control apps via the native Accessibility UI map.").padding(.bottom, 12)
+                VStack(spacing: 8) {
+                    connectionRow(title: "Apple Mail", detail: "Read inbox, draft replies & send emails with 1-tap approval", actionLabel: connectingApp == "Mail" ? "Connecting\u{2026}" : "Connect") {
+                        connectAutomation(appName: "Mail", probe: "tell application \"Mail\" to return name")
+                    }
+                    connectionRow(title: "Calendar", detail: "Check your agenda & create events locally", actionLabel: connectingApp == "Calendar" ? "Connecting\u{2026}" : "Connect") {
+                        connectAutomation(appName: "Calendar", probe: "tell application \"Calendar\" to return name")
+                    }
+                    connectionRow(title: "Reminders", detail: "Read open lists & add reminders locally", actionLabel: connectingApp == "Reminders" ? "Connecting\u{2026}" : "Connect") {
+                        connectAutomation(appName: "Reminders", probe: "tell application \"Reminders\" to return name")
+                    }
+                    connectionRow(title: "Desktop Control (UI Map)", detail: axTrusted ? "Accessibility enabled \u{2014} ready to inspect and drive any Mac app" : "Required for Clawd-Cursor-style UI map inspection & element clicks", actionLabel: axTrusted ? "Enabled" : "Grant Access", active: axTrusted) {
+                        requestAccessibility()
+                    }
+                }
+                if let note = connectionNote {
+                    Text(note).btBody(11, 1.5, theme.muted).padding(.top, 10)
+                }
+            }
             WorkCard(label: "WORKSPACE", title: "Where your agent works") {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Folder on this computer").font(BTFont.body(12, .semibold)).foregroundStyle(theme.ink).frame(height: 18, alignment: .leading)
@@ -81,6 +105,65 @@ struct PluginsPage: View {
     private func chooseFolder() {
         guard let path = model.choose("workspace") else { return }
         Task { await model.action(success: "Workspace set to \(path).", { try await model.backend.saveSetup(["workspace": .string(path)]) }) }
+    }
+
+    private func connectionRow(title: String, detail: String, actionLabel: String, active: Bool = false, action: @escaping () -> Void) -> some View {
+        HStack(spacing: 12) {
+            Circle().fill(active ? theme.accent : theme.faint).frame(width: 6, height: 6)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(BTFont.body(12.5, .semibold)).foregroundStyle(theme.ink)
+                Text(detail).btBody(11, 1.4, theme.muted)
+            }
+            Spacer(minLength: 8)
+            Button(actionLabel, action: action)
+                .buttonStyle(.btSecondary)
+                .disabled(connectingApp != nil)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .background(RoundedRectangle(cornerRadius: 8).fill(theme.field))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(theme.line, lineWidth: 1))
+    }
+
+    private func connectAutomation(appName: String, probe: String) {
+        connectingApp = appName
+        connectionNote = "Triggering macOS permission prompt for \(appName)\u{2026}"
+        Task.detached {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+            process.arguments = ["-e", probe]
+            let errPipe = Pipe()
+            process.standardOutput = Pipe()
+            process.standardError = errPipe
+            var message = "\(appName) connected and ready."
+            do {
+                try process.run()
+                process.waitUntilExit()
+                if process.terminationStatus != 0 {
+                    let err = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    message = err.isEmpty ? "Open System Settings \u{2192} Privacy & Security \u{2192} Automation to allow \(appName)." : "\(appName): \(err)"
+                }
+            } catch {
+                message = "Could not probe \(appName): \(error.localizedDescription)"
+            }
+            await MainActor.run {
+                connectingApp = nil
+                connectionNote = message
+            }
+        }
+    }
+
+    private func requestAccessibility() {
+        let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+        let trusted = AXIsProcessTrustedWithOptions(opts)
+        axTrusted = trusted
+        if trusted {
+            connectionNote = "Desktop Control (Accessibility) is enabled."
+        } else {
+            connectionNote = "Toggle Black Team Agent on in System Settings \u{2192} Privacy & Security \u{2192} Accessibility."
+            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                NSWorkspace.shared.open(url)
+            }
+        }
     }
 }
 

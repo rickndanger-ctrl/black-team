@@ -141,14 +141,14 @@ public final class Tools: @unchecked Sendable {
     public static let BROWSER_SCHEMA_READONLY: JSONValue = entry("browser", "Drive the in-harness multi-tab Browser (up to 4 tabs) read-only: open a page, read an indexed snapshot of its text and interactive elements, search the web, open several URLs at once, or list/close tabs. This run cannot click, type, or run script.",
         param(browserParams(browserReadOnlyActions), ["action"]))
     public static let COMPUTER_SCHEMA: JSONValue = entry("computer", "Control this Mac's screen, mouse and keyboard: list windows, open an app, take a screenshot, click, scroll, type or send a hotkey. Clicking, typing and hotkeys need Accessibility permission and the user's approval.",
-        param(["action": ["type": "string", "enum": ["list_windows", "open_app", "screenshot", "click", "double_click", "right_click", "scroll", "type", "hotkey"]],
-               "name": ["type": "string", "description": "App name, for open_app"], "x": ["type": "number"], "y": ["type": "number"],
+        param(["action": ["type": "string", "enum": ["list_windows", "open_app", "screenshot", "click", "double_click", "right_click", "scroll", "type", "hotkey", "inspect_ui", "click_el", "type_el"]],
+               "name": ["type": "string", "description": "App name, for open_app or inspect_ui"], "el_id": ["type": "string", "description": "Element ID from UI map"], "snapshot_id": ["type": "string", "description": "Required snapshot ID for element actions"], "expect": ["type": "string", "description": "Expected text after action"], "submit": ["type": "boolean"], "x": ["type": "number"], "y": ["type": "number"],
                "dx": ["type": "number", "description": "Scroll delta x"], "dy": ["type": "number", "description": "Scroll delta y"],
                "text": ["type": "string", "description": "Text to type"], "keys": ["type": "array", "items": ["type": "string"], "description": "e.g. [\"cmd\",\"c\"]"]], ["action"]))
     /// `browser` and `computer`, kept out of `SCHEMAS` so the existing tool list is unchanged for every model that does not ask for them.
     public static let DESKTOP_SCHEMAS: [JSONValue] = [BROWSER_SCHEMA, COMPUTER_SCHEMA]
     /// The actions of `computer` that touch the mouse or keyboard and so wait for the user's approval, like `run`.
-    private static let computerRisky: Set<String> = ["click", "double_click", "right_click", "scroll", "type", "hotkey"]
+    private static let computerRisky: Set<String> = ["click", "double_click", "right_click", "scroll", "type", "hotkey", "click_el", "type_el"]
 
     // MARK: State
 
@@ -630,14 +630,26 @@ public final class Tools: @unchecked Sendable {
     }
 
     private func computerTool(_ action: String, _ args: [String: JSONValue]) async -> ToolResult {
+        var command = "computer \(action)"
+        if action == "click_el" || action == "type_el" {
+            guard let id = args["el_id"]?.string, let snapshot = args["snapshot_id"]?.string,
+                  let label = DesktopAX.shared.label(id: id, snapshotId: snapshot) else {
+                return ToolResult(output: "Error: provide a current snapshot_id and valid element ID; inspect again.", log: nil, error: true)
+            }
+            if action == "type_el", args["text"]?.string == nil { return ToolResult(output: "Give text to type.", log: nil, error: true) }
+            command = "computer \(action) \(label)\nSnapshot: \(snapshot)" + (action == "type_el" ? "\nText: \(args["text"]?.string ?? "")\nSubmit: \(args["submit"]?.bool == true)" : "")
+        }
         if Tools.computerRisky.contains(action) {
-            let choice = await ask(ApprovalRequest(command: "computer \(action)", description: "Let the model control your mouse and keyboard?"))
+            let choice = await ask(ApprovalRequest(command: command, description: "Let the model control this desktop element?"))
             guard choice == "once" else {
                 return ToolResult(output: "\(owner) declined this. Do not retry it; continue another way or ask.", log: "computer \(action) declined", error: true)
             }
         }
         let x = args["x"]?.double ?? 0, y = args["y"]?.double ?? 0
         switch action {
+        case "inspect_ui": return ToolResult(output: DesktopAX.shared.inspectUI(appName: args["name"]?.string), log: "computer inspect_ui")
+        case "click_el": return ToolResult(output: await DesktopAX.shared.clickElement(elId: args["el_id"]?.string ?? "", snapshotId: args["snapshot_id"]?.string, expect: args["expect"]?.string), log: "computer click_el")
+        case "type_el": return ToolResult(output: await DesktopAX.shared.typeElement(elId: args["el_id"]?.string ?? "", text: args["text"]?.string ?? "", submit: args["submit"]?.bool == true, snapshotId: args["snapshot_id"]?.string, expect: args["expect"]?.string), log: "computer type_el")
         case "list_windows": return ToolResult(output: ComputerUse.listWindows(), log: "computer list_windows")
         case "open_app":
             guard let appName = args["name"]?.string, !appName.isEmpty else { return ToolResult(output: "Give an app name.", log: nil, error: true) }
