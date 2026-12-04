@@ -26,14 +26,27 @@ function canRunWorker() {
   catch { return false; }
 }
 
+const nodeRequired = 'Cluster lending requires an installed Node.js runtime with ChaCha20-Poly1305 support.';
+
+async function clusterNode() {
+  try {
+    const probe = 'require("node:crypto").createCipheriv("chacha20-poly1305", Buffer.alloc(32), Buffer.alloc(12), {authTagLength: 16}); console.log(process.execPath);';
+    const {stdout} = await exec('node', ['-e', probe], {timeout:2000});
+    const executable = stdout.trim();
+    return path.isAbsolute(executable) ? fs.realpathSync(executable) : null;
+  } catch { return null; }
+}
+
 async function guestStatus() {
   const trust = readTrust();
   const {stdout} = await exec('systemctl', ['--user','show',unit,'-p','ActiveState','-p','StatusText'], {timeout:4000});
   const properties = Object.fromEntries(stdout.trim().split('\n').map(line => {
     const equal = line.indexOf('='); return [line.slice(0,equal),line.slice(equal+1)];
   }));
-  return {paired:!!trust, hostName:trust?.hostName || '', guestName:guestName(), active:properties.ActiveState === 'active' ||
-    properties.ActiveState === 'activating', ready:properties.ActiveState === 'active', detail:properties.StatusText || '',
+  const active = properties.ActiveState === 'active' || properties.ActiveState === 'activating';
+  const detail = !active && !(await clusterNode()) ? nodeRequired : properties.StatusText || '';
+  return {paired:!!trust, hostName:trust?.hostName || '', guestName:guestName(), active,
+    ready:properties.ActiveState === 'active', detail,
     budgetMiB,runtimeInstalled:canRunWorker()};
 }
 
@@ -42,7 +55,7 @@ function unitQuote(value) {
   return '"' + value.replaceAll('\\','\\\\').replaceAll('"','\\"').replaceAll('%','%%') + '"';
 }
 
-function installUnit() {
+function installUnit(node) {
   // The installer's current link follows both normal upgrades and rollbacks.
   const root = path.resolve(__dirname, '../../../../..');
   const current = path.join(root, 'current');
@@ -52,7 +65,7 @@ function installUnit() {
   }
   fs.mkdirSync(unitDir, {recursive:true, mode:0o700});
   const template = fs.readFileSync(path.join(__dirname, 'cluster-guest-unit.service'),'utf8');
-  const body = template.replace('@RUNTIME@', () => unitQuote(path.join(current,'electron')))
+  const body = template.replace('@RUNTIME@', () => unitQuote(node))
                        .replace('@GUEST@', () => unitQuote(guest));
   if (fs.existsSync(unitFile)) {
     if (!fs.lstatSync(unitFile).isFile() || !fs.readFileSync(unitFile,'utf8').startsWith(marker)) {
@@ -71,7 +84,9 @@ async function setLending(on) {
   if (on) {
     if (!readTrust()) throw new Error('Pair with your Black Team host first.');
     if (!canRunWorker()) throw new Error('Install the matching Linux RPC runtime first.');
-    installUnit();
+    const node = await clusterNode();
+    if (!node) throw new Error(nodeRequired);
+    installUnit(node);
     await exec('systemctl',['--user','daemon-reload'],{timeout:8000});
     await exec('systemctl',['--user','enable','--now',unit],{timeout:30000});
   } else {

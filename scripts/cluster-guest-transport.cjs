@@ -1,6 +1,6 @@
 'use strict';
 
-const { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes, timingSafeEqual } = require('node:crypto');
+const { createCipheriv, createDecipheriv, createHmac, getCiphers, hkdfSync, randomBytes, timingSafeEqual } = require('node:crypto');
 const net = require('node:net');
 
 // Wire format shared with macos/Sources/BlackTeamKit/Cluster/ClusterTunnel.swift.
@@ -161,6 +161,7 @@ async function forwardData(socket, reader, key, lease, workerPort, timeoutMs) {
 }
 
 async function createGuestTransport({ bindHost, port = 0, workerPort, hostNodeId, secret, heartbeatMs = 2000, timeoutMs = 15000 }) {
+  if (!getCiphers().includes('chacha20-poly1305')) throw new Error('The cluster guest needs a Node.js runtime with ChaCha20-Poly1305 support.');
   if (!net.isIPv4(bindHost)) throw new TypeError('Cluster bind host must be an explicit IPv4 address');
   if (!Number.isInteger(port) || port < 0 || port > 65535 || !Number.isInteger(workerPort) || workerPort < 1 || workerPort > 65535) {
     throw new TypeError('Invalid cluster or loopback RPC port');
