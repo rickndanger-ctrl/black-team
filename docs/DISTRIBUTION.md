@@ -167,7 +167,7 @@ See [MODELS.md](MODELS.md) and [HARNESSES.md](HARNESSES.md).
 
 ## Instant Cluster on Linux
 
-In the installed Linux desktop, open **Models → Instant Cluster**. On the Mac that hosts the model, open **Models → Instant Cluster → Pool Devices (Host) → Introduce Device**. Select that Mac on Linux and enter its six-digit code. If the Dell already has a saved SSH alias for the Mac, use it to protect enrollment end to end. Direct enrollment uses the same trusted-LAN pairing as the Mac guest. Both machines must be on the same private LAN for discovery.
+In the installed Linux desktop, open **Models → Instant Cluster**. On the Mac that hosts the model, open **Models → Instant Cluster → Pool Devices (Host) → Introduce Device**. Select that Mac on Linux and enter its six-digit code. If the Dell already has a saved SSH alias for the Mac, use it to protect enrollment end to end. Direct enrollment uses the same trusted-LAN pairing as the Mac guest. Both machines must be on the same private LAN for discovery. When the SSH host resolves to Tailscale, the service advertises its private Tailscale address so it can work through a LAN firewall.
 
 Start lending on Linux, then select the Dell in the Mac host’s device list. Review the host’s model and memory plan before locking in. Black Team supervises the Linux worker with a per-user systemd service. The worker uses four CPU threads and offers 4 GiB of system RAM. The service has a 4.5 GiB hard limit, including overhead. The guest stops under sustained memory pressure and retries through systemd. Start lending also enables the guest at login. Stop lending releases the worker and disables startup.
 

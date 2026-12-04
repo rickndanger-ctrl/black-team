@@ -146,6 +146,18 @@ async function runGuest() {
     child.once('exit', code => stop(new Error(path.basename(command) + ' exited (' + code + ').')));
     return child;
   }
+  async function publish(command,args) {
+    const publisher = launch(command,args,{stdio:['ignore','ignore','pipe'],env:{...process.env,LC_ALL:'C'}});
+    await new Promise((resolve,reject) => {
+      const timer = setTimeout(() => reject(new Error('Avahi did not confirm the guest advertisement.')), 7000);
+      let reply = '';
+      publisher.stderr.on('data', piece => {
+        reply = (reply + piece).slice(-2048);
+        if (reply.includes('Established under name')) { clearTimeout(timer); resolve(); }
+      });
+      finished.then(() => { clearTimeout(timer); reject(problem || new Error('Guest stopped.')); });
+    });
+  }
   const onSignal = () => stop(null);
   process.once('SIGTERM',onSignal); process.once('SIGINT',onSignal);
   try {
@@ -157,32 +169,36 @@ async function runGuest() {
       await delay(100);
     }
     if (!reachable || ended) throw problem || new Error('The loopback RPC worker did not start.');
-    transport = await createGuestTransport({bindHost:lan.address, workerPort:port, hostNodeId:trust.hostId,
+    const tailnet = trust.route === 'tailnet';
+    const overlayIP = os.networkInterfaces().tailscale0?.find(x => x.family === 'IPv4'
+      && x.address.startsWith('100.') && privateIPv4(x.address))?.address;
+    if (tailnet && !overlayIP) throw new Error('The Tailscale connection used for enrollment is offline.');
+    const bindHost = tailnet ? overlayIP : lan.address;
+    transport = await createGuestTransport({bindHost, workerPort:port, hostNodeId:trust.hostId,
       secret:Buffer.from(trust.secret,'base64')});
     const name = guestName();
     const txt = ['v=1','id='+trust.id,'name='+name,'chip=Linux x86-64 CPU','tot='+info.totalMiB,
       'lend='+budgetMiB,'link='+(lan.wifi?'wifi':'eth'),'cid='+trust.id,'st=ready','port='+transport.port];
     if (txt.reduce((sum,s) => sum + Buffer.byteLength(s) + 1, 0) > 255) throw new Error('Device name is too long for discovery.');
-    const publisher = launch('avahi-publish-service',['--', name, serviceType, String(transport.port), ...txt],
-      {stdio:['ignore','ignore','pipe'],env:{...process.env,LC_ALL:'C'}});
-    const advertised = new Promise((resolve,reject) => {
-      const timeout = setTimeout(() => reject(new Error('Avahi did not confirm the guest advertisement.')), 7000);
-      let reply = '';
-      publisher.stderr.on('data', piece => {
-        reply = (reply + piece).slice(-2048);
-        if (reply.includes('Established under name')) { clearTimeout(timeout); resolve(); }
-      });
-      finished.then(() => { clearTimeout(timeout); reject(problem || new Error('Guest stopped.')); });
-    });
-    await advertised;
-    await exec('systemd-notify',['--ready','--status=Advertising '+name+' on '+lan.name+' with 4 GiB CPU RAM.'],{timeout:4000});
+    // Keep discovery on the LAN. Point its SRV record at a dedicated name so
+    // a Tailscale peer is reached through the same private route used to enroll.
+    const destination = [];
+    if (tailnet) {
+      const dnsName = 'blackteam-' + trust.id.toLowerCase() + '.local';
+      await publish('avahi-publish-address',['-R','--',dnsName,bindHost]);
+      destination.push('-H',dnsName);
+    }
+    await publish('avahi-publish-service',[...destination,'--',name,serviceType,String(transport.port),...txt]);
+    const routeName = tailnet ? 'Tailscale' : lan.name;
+    await exec('systemd-notify',['--ready','--status=Advertising '+name+' via '+routeName+' with 4 GiB CPU RAM.'],{timeout:4000});
     let pressure = 0;
     watch = setInterval(() => {
       try {
         const memory = readMem();
         pressure = memory.availableMiB < 2048 ? pressure+1 : 0;
         if (pressure >= 3) stop(new Error('Returning memory to the Dell under pressure.'));
-        if (!os.networkInterfaces()[lan.name]?.some(x => x.address === lan.address)) stop(new Error('LAN interface changed.'));
+        if (!os.networkInterfaces()[lan.name]?.some(x => x.address === lan.address) ||
+            (tailnet && !os.networkInterfaces().tailscale0?.some(x => x.address === bindHost))) stop(new Error('LAN interface changed.'));
       } catch (error) { stop(error); }
     },2000);
     await finished;

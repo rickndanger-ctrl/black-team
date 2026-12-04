@@ -117,6 +117,17 @@ async function sendPairRequest({host, port, sshTarget}, request) {
   } finally { clearTimeout(deadline); cleanup(); }
 }
 
+async function enrollmentRoute(sshTarget) {
+  if (!sshTarget) return 'lan';
+  // Only prefer the overlay when the selected, already working SSH alias uses it.
+  const {stdout} = await exec('ssh',['-G','--',sshTarget],{timeout:4000});
+  const target = /^hostname ([^\s]+)$/m.exec(stdout)?.[1];
+  if (!target) return 'lan';
+  const {lookup} = require('node:dns/promises');
+  const addresses = net.isIPv4(target) ? [{address:target}] : await lookup(target,{all:true,family:4});
+  return addresses.some(({address}) => address.startsWith('100.') && privateIPv4(address)) ? 'tailnet' : 'lan';
+}
+
 async function pairGuest({id,host,port,code,sshTarget=''}) {
   if (!uuid.test(id) || !privateIPv4(host) || !Number.isInteger(port) || port < 1 || port > 65535 ||
       typeof code !== 'string' || !/^[0-9]{6}$/.test(code)) {
@@ -149,7 +160,8 @@ async function pairGuest({id,host,port,code,sshTarget=''}) {
         typeof response.sharedSecretBase64 !== 'string' || !/^[A-Za-z0-9+/]{43}=$/.test(response.sharedSecretBase64)) {
       throw new Error('The pairing reply did not match the selected Mac.');
     }
-    const next = {id:nodeId, hostId:id, hostName:String(response.hostName || host).slice(0,100), secret:response.sharedSecretBase64};
+    const route = await enrollmentRoute(sshTarget).catch(() => 'lan');
+    const next = {id:nodeId, hostId:id, route, hostName:String(response.hostName || host).slice(0,100), secret:response.sharedSecretBase64};
     const tmp = trustPath + '.' + randomUUID();
     try {
       fs.writeFileSync(tmp, JSON.stringify(next) + '\n', {mode:0o600, flag:'wx'});
