@@ -27,15 +27,19 @@ final class ClusterViewModel: ObservableObject {
 
     init(memory: @escaping () -> MemoryInfo = SystemInfo.memoryInfo) {
         self.memory = memory
+        let info = memory()
+        let ceiling = SafeLendCalculator.calculate(totalBytes: info.total, availableBytes: info.total)
+        let defaultGiB = Double(ceiling.defaultBytes) / Double(1024 * 1024 * 1024)
+        self.lendGiB = min(defaultGiB, info.total <= 8 * 1024 * 1024 * 1024 ? 2.5 : 5.0)
     }
 
-    /// The local safe-lend figures right now (for Guest lending mode).
+    /// Hardware safe-lend ceiling (total RAM minus strict OS reserve), so macOS compressed cache never clamps the slider to 0.
     var localLimits: SafeLendLimits {
         let info = memory()
-        return SafeLendCalculator.calculate(totalBytes: info.total, availableBytes: info.available)
+        return SafeLendCalculator.calculate(totalBytes: info.total, availableBytes: info.total)
     }
 
-    /// Safe RAM this Mac can lend to another Host right now without hurting open apps.
+    /// Safe RAM this Mac can lend to another Host without breaching its OS reserve floor.
     var localSafeGiB: Double { Double(localLimits.maximumBytes) / Double(1024 * 1024 * 1024) }
 
     /// Unified RAM budget this Mac can dedicate when acting as the Host (total minus OS reserve).
@@ -123,6 +127,7 @@ final class ClusterViewModel: ObservableObject {
 
     func startBrowsing() async {
         guard let discovery, let coordinator else { return }
+        await coordinator.loadTrustedPeers()
         await discovery.setOnChange { [coordinator] snapshot in
             Task { await coordinator.updateDiscoveredPeers(snapshot.peers, localNetworkDenied: snapshot.localNetworkDenied) }
         }
@@ -141,8 +146,12 @@ final class ClusterViewModel: ObservableObject {
     func introduceToCluster() async {
         guard let coordinator else { return }
         let code = pairingEntry
+        notice = nil
         await run { try await coordinator.pairWithHost(code: code) }
-        if error == nil { pairingEntry = "" }
+        if error == nil {
+            pairingEntry = ""
+            notice = "Paired! Both Macs now trust each other — pick your Lend RAM amount and click Lock In & Lend."
+        }
     }
 
     func dismissReturningPeerNotice() async {
@@ -157,7 +166,7 @@ final class ClusterViewModel: ObservableObject {
 
     func reloadOnRemainingDevices(contextSize: Int, modelGiB: Double) async {
         guard let coordinator else { return }
-        await run { try await coordinator.reloadOnRemainingDevices(contextSize: contextSize, modelGiB: modelGiB, hostSafeGiB: self.localSafeGiB) }
+        await run { try await coordinator.reloadOnRemainingDevices(contextSize: contextSize, modelGiB: modelGiB, hostSafeGiB: self.localHostBudgetGiB) }
     }
 
     func openLocalNetworkSettings() {

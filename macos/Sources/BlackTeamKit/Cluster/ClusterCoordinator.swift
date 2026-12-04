@@ -75,6 +75,13 @@ public actor ClusterCoordinator {
 
     public func snapshot() -> ClusterSessionSnapshot { snap }
 
+    /// Loads previously pinned peer IDs from `ClusterTrustStore` so restarts immediately show TRUSTED badges.
+    public func loadTrustedPeers() async {
+        let ids = await trustStore.trustedNodeIds()
+        for id in ids where !snap.trustedNodeIds.contains(id) { snap.trustedNodeIds.append(id) }
+        publish()
+    }
+
     /// A live feed of every state change, starting with the current one.
     public func changes() -> AsyncStream<ClusterSessionSnapshot> {
         AsyncStream { continuation in

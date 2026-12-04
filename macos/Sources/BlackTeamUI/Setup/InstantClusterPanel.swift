@@ -22,6 +22,7 @@ struct InstantClusterPanel: View {
             CardText("Combine the safe, unused memory on every Black Team Mac on this network into one pool, so a model too big for any one of them fits across all of them.")
             poolBar.padding(.top, 16)
             if let notice = cluster.error { BTBanner(kind: .error, message: notice) { cluster.error = nil }.padding(.top, 14) }
+            if let okNotice = cluster.notice { BTBanner(kind: .ok, message: okNotice) { cluster.notice = nil }.padding(.top, 10) }
             Divider().overlay(theme.line).padding(.vertical, 18)
             roleControls
         }
@@ -166,8 +167,14 @@ struct InstantClusterPanel: View {
                     Spacer()
                     Text("\(cluster.lendGiB, specifier: "%.1f") GB").font(BTFont.mono(13, .semibold)).foregroundStyle(theme.ink)
                 }
-                Slider(value: $cluster.lendGiB, in: 0...max(0.1, cluster.localSafeGiB))
+                Slider(value: $cluster.lendGiB, in: 0.5...max(1.0, cluster.localSafeGiB), step: 0.5)
                 Text(String(format: "%.1f GB strictly reserved for macOS.", Double(cluster.localLimits.reserveBytes) / 1_073_741_824.0)).font(BTFont.mono(10.5)).foregroundStyle(theme.muted)
+            }
+            if !cluster.snapshot.trustedNodeIds.isEmpty {
+                HStack(spacing: 6) {
+                    Circle().fill(theme.ok).frame(width: 7, height: 7)
+                    Text("Paired with \(cluster.snapshot.trustedNodeIds.count) trusted Mac\(cluster.snapshot.trustedNodeIds.count == 1 ? "" : "s")").font(BTFont.mono(11)).foregroundStyle(theme.ok)
+                }
             }
             Toggle("Auto-Recluster on Home Network", isOn: $cluster.autoReclusterToggle).toggleStyle(.switch)
             Toggle("Keep Mac awake while lending", isOn: $cluster.keepAwakeToggle).toggleStyle(.switch)

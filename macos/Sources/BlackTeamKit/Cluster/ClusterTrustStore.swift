@@ -53,6 +53,7 @@ public actor ClusterTrustStore {
         if difference == 0 { code = nil; return true }; return false
     }
     public func isTrusted(nodeId: String, fingerprint: String) -> Bool { data.peers.contains { $0.nodeId == nodeId && $0.fingerprint == fingerprint } }
+    public func trustedNodeIds() -> [String] { data.peers.map(\.nodeId) }
     /// The tunnel secret pinned for a trusted peer, or nil when the peer is unknown or has none.
     public func sharedSecret(nodeId: String) -> Data? { data.peers.first { $0.nodeId == nodeId }?.sharedSecret }
     public func add(_ peer: TrustedClusterPeer) throws {
