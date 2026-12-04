@@ -538,6 +538,7 @@ public actor HostRPCTunnel {
 // buildable there.
 
 public actor GuestRPCTunnel {
+    public var listeningPort: Int { 0 }
     public init(port: Int, trustStore: ClusterTrustStore, backendHost: String = "127.0.0.1", backendPort: Int,
                 heartbeatInterval: TimeInterval = 1, disconnectTimeout: TimeInterval = 3,
                 onPeerDisconnected: @escaping @Sendable (String, String) -> Void = { _, _ in }) {}
