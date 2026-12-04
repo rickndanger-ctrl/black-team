@@ -144,6 +144,24 @@ public final class Memory: @unchecked Sendable {
         return MemoryGraph(nodes: nodes + ghosts, edges: edges)
     }
 
+    /// The notes one hop away from `id` in `graph()`, in either direction: a note `id` links to, or
+    /// that links to `id`. Archive, Core, and ghost nodes for links to notes that do not exist yet
+    /// are left out, since none of those are worth walking into for recall.
+    public func graphNeighbors(of id: String) -> [String] {
+        let g = graph()
+        let missing = Set(g.nodes.filter(\.missing).map(\.id))
+        var neighbors: [String] = []; var seen = Set<String>()
+        for edge in g.edges {
+            let other: String
+            if edge.from == id { other = edge.to }
+            else if edge.to == id { other = edge.from }
+            else { continue }
+            if other == id || other == CORE || other.hasPrefix("\(ARCHIVE)/") || missing.contains(other) { continue }
+            if seen.insert(other).inserted { neighbors.append(other) }
+        }
+        return neighbors
+    }
+
     public func read(_ id: String) throws -> NoteContent {
         let file = try fileFor(id)
         guard FS.exists(file), let facts = FS.facts(file) else { throw BlackTeamError("No such note.") }
@@ -266,7 +284,23 @@ public final class Memory: @unchecked Sendable {
         }
         let hits = ordered.prefix(8)
         if hits.isEmpty { return "Nothing saved matches that." }
-        return "\(hits.map { "[[\($0.id)]] line \($0.line): \($0.text)" }.joined(separator: "\n"))\n(These are memory notes, not files in the workspace. For a whole note, call recall with note set to its name.)"
+        var lines = hits.map { "[[\($0.id)]] line \($0.line): \($0.text)" }
+        // Direct keyword hits are always ranked first, in their existing order. Only when slots remain
+        // does recall walk one hop out from the top seed notes for high-signal connected lines.
+        var picked = Set(hits.map(\.id)); var tried = Set<String>()
+        for seed in hits.prefix(3) {
+            for neighbor in graphNeighbors(of: seed.id) {
+                if lines.count >= 8 { break }
+                if !tried.insert(neighbor).inserted || picked.contains(neighbor) { continue }
+                if neighbor == CORE || isJournal(neighbor) || neighbor.hasPrefix("\(ARCHIVE)/") { continue }
+                guard let content = try? read(neighbor).content,
+                      let line = JS.lines(content).first(where: { !JS.trim($0).isEmpty && !JS.trim($0).hasPrefix("#") }) else { continue }
+                lines.append("[[\(neighbor)]] line 1: \(JS.prefix(JS.trim(line), 200))")
+                picked.insert(neighbor)
+            }
+            if lines.count >= 8 { break }
+        }
+        return "\(lines.joined(separator: "\n"))\n(These are memory notes, not files in the workspace. For a whole note, call recall with note set to its name.)"
     }
 
     /// For Chat, which has no tools: find the few saved lines that share the message's distinctive words.
@@ -296,6 +330,24 @@ public final class Memory: @unchecked Sendable {
             let text = JS.prefix(body, 220)
             if picked.count >= limit || used + JS.length(text) > maxChars { break }
             picked.append(LookupHit(id: hit.id, title: hit.title, text: text)); used += JS.length(text)
+        }
+        // Direct keyword hits are always ranked first, in their existing order. Only when slots and
+        // char budget remain does lookup walk one hop out from the top seed notes for connected lines.
+        let seeds = picked; var tried = Set(seen)
+        for seed in seeds.prefix(3) {
+            for neighbor in graphNeighbors(of: seed.id) {
+                if picked.count >= limit { break }
+                if !tried.insert("\(neighbor):1").inserted { continue }
+                if neighbor == CORE || isJournal(neighbor) || neighbor.hasPrefix("\(ARCHIVE)/") { continue }
+                guard let content = try? read(neighbor).content,
+                      let line = JS.lines(content).first(where: { !JS.trim($0).isEmpty && !JS.trim($0).hasPrefix("#") }) else { continue }
+                var body = JS.trim(line)
+                if let first = body.first, first == "-" || first == "*" { body.removeFirst(); body = JS.trimStart(body) }
+                let text = JS.prefix(body, 220)
+                if used + JS.length(text) > maxChars { continue }
+                picked.append(LookupHit(id: neighbor, title: title(neighbor), text: text)); used += JS.length(text)
+            }
+            if picked.count >= limit { break }
         }
         return picked
     }

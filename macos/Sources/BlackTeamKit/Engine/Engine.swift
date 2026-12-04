@@ -562,9 +562,16 @@ public final class Engine: @unchecked Sendable {
                 if reviewing { reviewing = false; tracker.phase(.working) }
                 for item in calls {
                     // Arguments that are not JSON, or are the JSON null, go back to the model as an error.
-                    let parsed = try? JSONValue.parse(item.arguments)
-                    let args = parsed == .null ? nil : parsed
                     let name = EText.prefix(item.name, 60)
+                    let parsed = try? JSONValue.parse(item.arguments)
+                    var args = parsed == .null ? nil : parsed
+                    if args == nil {
+                        // A local sidecar model, when the user has set one up, gets one try at fixing broken or clipped arguments before this is reported as an error.
+                        let sidecarConfig = SidecarConfigStore(dataFolder: stateDir).load()
+                        if sidecarConfig.enabled && sidecarConfig.repairToolCalls {
+                            args = await SidecarAssistant(config: sidecarConfig).repairToolArguments(toolName: name, rawArguments: item.arguments)
+                        }
+                    }
                     if tracker.current.phase == .planning, name != "todo" { tracker.phase(.working) }
                     if ["edit", "write", "run", "publish"].contains(name) { changed = true }
                     tracker.update { $0.tool = name; $0.toolStatus = "running" }
