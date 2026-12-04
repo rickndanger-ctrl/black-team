@@ -113,14 +113,6 @@ struct PluginsPage: View {
             .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                 refreshConnectionStates()
             }
-            WorkCard(label: "APPROVALS", title: "When your local model asks first") {
-                Toggle("Skip approval cards for routine terminal commands", isOn: Binding(
-                    get: { model.skipRoutineApprovals }, set: { model.setSkipRoutineApprovals($0) }))
-                    .toggleStyle(.switch).padding(.top, 14)
-                CardText("On: installs, moving files, stopping processes and similar everyday commands run without a card, and each one is marked \u{201C}not asked\u{201D} in the conversation. Meant for small jobs: it switches itself off whenever Black Team restarts.")
-                CardText("Always asks, on or off: deleting or wiping (rm, dd), admin rights (sudo), shutting down, reaching another computer (ssh, scp, rsync), git push and history rewrites, timers and login items (crontab, launchctl), any download or upload (curl, wget), npx, docker run, anything piped into a shell, secret files, sending mail or texts, adding calendar events, clicking or typing in other apps, and every scheduled run.").padding(.bottom, 10)
-            }
-            .onAppear { model.loadSkipRoutineApprovals() }
             WorkCard(label: "WORKSPACE", title: "Where your agent works") {
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Folder on this computer").font(BTFont.body(12, .semibold)).foregroundStyle(theme.ink).frame(height: 18, alignment: .leading)

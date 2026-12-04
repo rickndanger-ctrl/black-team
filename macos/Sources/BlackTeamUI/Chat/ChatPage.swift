@@ -374,20 +374,17 @@ struct ComposerBar: View {
         .accessibilityLabel("Permissions")
     }
 
-    /// The owner's switch for approval cards on routine terminal commands. Shown in the bar so its state is never a surprise.
+    /// "Ask ▾" / "Bypass ▾": the owner's switch for approval cards on routine terminal commands.
     private var approvalsMenu: some View {
         Menu {
-            Button("Ask before risky commands") { model.setSkipRoutineApprovals(false) }
-            Button("Skip routine approvals") { model.setSkipRoutineApprovals(true) }
-            Divider()
-            Text("Deleting, admin, other computers, git push, sending mail or texts and desktop control always ask.")
+            Button("Ask") { model.setSkipRoutineApprovals(false) }
+            Button("Bypass permissions") { model.setSkipRoutineApprovals(true) }
         } label: {
-            pill(model.skipRoutineApprovals ? "Approvals: routine skipped" : "Approvals: ask")
+            pill(model.skipRoutineApprovals ? "Bypass" : "Ask")
         }
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
         .onAppear { model.loadSkipRoutineApprovals() }
-        .accessibilityLabel("Approval cards")
-        .help(model.skipRoutineApprovals ? "Routine terminal commands run without a card. Risky ones still ask." : "Risky terminal commands wait for your approval.")
+        .accessibilityLabel("Approvals")
     }
 
     private static func composerHeight(for text: String) -> CGFloat {
