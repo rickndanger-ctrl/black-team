@@ -11,6 +11,7 @@ import Icon from './Icons.jsx';
 import ThemePicker from './Theme.jsx';
 import MemoryPage from './Memory.jsx';
 import {ModelList} from './Models.jsx';
+import ClusterGuest from './ClusterGuest.jsx';
 import Harnesses from './Harnesses.jsx';
 import SetupCard from './SetupCard.jsx';
 import FindModels, {FoundPrompt} from './FindModels.jsx';
@@ -228,7 +229,7 @@ export default function App() {
       {pendingRequest&&page!=='conversations'&&<div className="notice" role="status"><p>Your last message needs to reconnect before you start another conversation.</p><button className="secondary" onClick={()=>navigate('conversations')}>Recover last message</button></div>}
       {notice && <div className="notice" role="status"><p>{notice}</p><button aria-label="Dismiss message" onClick={() => setNotice('')}>×</button></div>}
       {desktop && page !== 'conversations' && status.runtime?.approval && <StopCard approval={status.runtime.approval} busy={stopping} onApprove={() => approveStop(status.runtime.approval)} onCancel={cancelStop}/>}
-      {page === 'models' && <><ModelList models={(status.models || []).filter(model => model.kind !== 'cloud')} busy={busy} working={Boolean(status.runtime?.busy)} onSwitch={switchModel} onForget={forgetModel} optimize={status.optimize} onOptimize={key => action('optimize-start', {key})} onCancelOptimize={() => action('optimize-cancel')}/><FindModels busy={busy} onAction={action}/><GetModel status={status} onChat={startChat}/><SetupForm status={status} settings busy={busy} onAction={action} onSave={saveModel}/></>}
+      {page === 'models' && <>{desktop && window.blackTeam?.clusterGuest && <ClusterGuest guest={window.blackTeam.clusterGuest}/>}<ModelList models={(status.models || []).filter(model => model.kind !== 'cloud')} busy={busy} working={Boolean(status.runtime?.busy)} onSwitch={switchModel} onForget={forgetModel} optimize={status.optimize} onOptimize={key => action('optimize-start', {key})} onCancelOptimize={() => action('optimize-cancel')}/><FindModels busy={busy} onAction={action}/><GetModel status={status} onChat={startChat}/><SetupForm status={status} settings busy={busy} onAction={action} onSave={saveModel}/></>}
       {page === 'harnesses' && <Harnesses status={status} busy={busy} onAction={action} onChat={startChat} onSettings={showSettings}/>}
       {desktop && page === 'workspace' && <Workspace status={status} busy={busy} onAction={action} onChat={startChat} onSettings={showSettings} onPhone={()=>navigate("phone")} onSave={saveModel}/>}
       {page === 'conversations' && <Chat key={`${threadId||"new"}:${chatKey}`} drafts={drafts} onSwitchModel={desktop?switchModel:undefined} onOpenThread={openThread} initialKind={newChatKind} onSetup={showSettings} status={status} thread={thread} threadId={threadId} connection={connection} onSend={send} onCancel={cancel} onApproval={approval} sending={sending} pendingRequest={pendingRequest} project={activeProject} onLeaveProject={leaveProject} onNotice={setNotice} onError={setError} stopping={stopping} onApproveStop={approveStop} onCancelStop={cancelStop}/>}

@@ -24,7 +24,7 @@ const settle = () => new Promise(resolve => setImmediate(resolve));
 
 // Loads main.cjs with a mocked electron and a fake engine client. The fake engine echoes every request as {action, data}
 // unless a test sets a reply in world.replies; the status it returns is world.status.
-async function boot({ startError = null, attached = false, openError = null } = {}) {
+async function boot({ startError = null, attached = false, openError = null, clusterGuest } = {}) {
   const captured = { errors: [], prompts: [], opened: [], commands: [], quit: undefined };
   const world = {
     status: { job: { state: 'done' }, runtime: { busy: false } },
@@ -123,6 +123,7 @@ async function boot({ startError = null, attached = false, openError = null } = 
       lstatSync: () => ({ isSymbolicLink: () => false }),
     };
     if (name === 'node:child_process') return { execFile: (program, args, options, done) => { captured.commands.push([program, ...args]); done(null, world.unitOutput || ''); } };
+    if (name === './scripts/cluster-guest.cjs' && clusterGuest) return clusterGuest;
     if (name === './engine-client.cjs') return {
       EngineClient: FakeEngineClient,
       resolveEngine: options => { captured.resolveOptions = options; return '/engine/black-team'; },
@@ -139,7 +140,7 @@ async function boot({ startError = null, attached = false, openError = null } = 
     throw new Error(`Unexpected require in main.cjs: ${name}`);
   };
   vm.runInNewContext(fs.readFileSync(path.join(project, 'main.cjs'), 'utf8'), {
-    require: mockedRequire, __dirname: project, process, URL, Buffer, console,
+    require: mockedRequire, __dirname: project, process: { env: process.env, platform: 'linux' }, URL, Buffer, console,
   }, { filename: 'main.cjs' });
   await settle();
   if (!startError) {
@@ -236,7 +237,9 @@ test('preload bridge exposes no general IPC and rejects unapproved calls before 
       };
     },
   }, { filename: 'preload.cjs' });
-  assert.deepEqual(Object.keys(bridge).sort(), ['pick', 'request']);
+  assert.deepEqual(Object.keys(bridge).sort(), ['clusterGuest', 'pick', 'request']);
+  assert.equal(Object.isFrozen(bridge.clusterGuest), true);
+  assert.deepEqual(Object.keys(bridge.clusterGuest).sort(), ['discover', 'pair', 'setLending', 'status']);
   assert.equal(Object.isFrozen(bridge), true);
   await assert.rejects(bridge.request('exec', { command: 'anything' }), /Unsupported desktop action/);
   await assert.rejects(bridge.pick('directory-outside-contract'), /Unsupported chooser/);
@@ -247,8 +250,44 @@ test('preload bridge exposes no general IPC and rejects unapproved calls before 
   assert.equal(invocations[0][1], 'status');
   assert.equal(invocations[1][0], 'black-team:pick');
   assert.equal(invocations[1][1], 'runtime');
+  await bridge.clusterGuest.pair('mac', '012345', 'studio-mac');
+  assert.equal(invocations[2][0], 'black-team:cluster-guest');
+  assert.equal(invocations[2][1], 'pair');
+  assert.equal(JSON.stringify(invocations[2][2]), JSON.stringify({ id: 'mac', code: '012345', sshTarget: 'studio-mac' }));
   const preload = fs.readFileSync(path.join(project, 'preload.cjs'), 'utf8');
   assert.match(preload, /'server-discover','model-inspect',/);
+});
+
+test('cluster guest actions use only the desktop frame and a currently discovered local pairing endpoint', async () => {
+  const calls = [];
+  const host = { id: 'mac', name: 'Studio Mac', host: '192.168.12.202', port: 54321 };
+  const status = { paired: false, active: false, ready: false, budgetMiB: 4096, runtimeInstalled: true };
+  const { handlers, event, captured } = await boot({
+    clusterGuest: {
+      guestStatus: async () => status,
+      discoverHosts: async () => [host, { id: 'outside', name: 'Public', host: '8.8.8.8', port: 443 }],
+      pairGuest: async details => { calls.push(['pair', details]); return { ...status, paired: true }; },
+      setLending: async enabled => { calls.push(['lend', enabled]); return { ...status, active: enabled }; },
+    },
+  });
+  const guest = handlers.get('black-team:cluster-guest');
+  assert.ok(guest);
+  await assert.rejects(guest({ ...event(), senderFrame: { url: `${origin}/` } }, 'status'), /unavailable/);
+  await assert.rejects(guest(event(), 'exec', { command: 'anything' }), /Unsupported/);
+  assert.equal(await guest(event(), 'status'), status);
+  await assert.rejects(guest(event(), 'pair', { id: 'mac', code: '012345' }), /Find.*Mac/i);
+  assert.equal(JSON.stringify(await guest(event(), 'discover')), JSON.stringify([host]));
+  await assert.rejects(guest(event(), 'pair', { id: 'mac', code: '012345', host: '127.0.0.1' }), /Invalid/);
+  await assert.rejects(guest(event(), 'pair', { id: 'outside', code: '012345' }), /Find.*Mac/i);
+  await assert.rejects(guest(event(), 'pair', { id: 'mac', code: '012345', sshTarget: '-oProxyCommand=anything' }), /Invalid/);
+  await assert.rejects(guest(event(), 'set-lending', { enabled: 'true' }), /Invalid/);
+  assert.equal((await guest(event(), 'pair', { id: 'mac', code: '012345', sshTarget: 'studio-mac' })).paired, true);
+  assert.equal((await guest(event(), 'set-lending', { enabled: true })).active, true);
+  assert.equal(JSON.stringify(calls), JSON.stringify([
+    ['pair', { id: 'mac', host: '192.168.12.202', port: 54321, code: '012345', sshTarget: 'studio-mac' }],
+    ['lend', true],
+  ]));
+  assert.deepEqual(captured.engine.requests, []);
 });
 
 test('every read and change action is forwarded to the engine with its input and its reply returned', async () => {
