@@ -12,7 +12,7 @@ public struct ClusterModelBudget: Sendable {
     public let weightsGiB: Double
     public let lazyQwen4: Bool
 
-    public init(_ model: ModelConfig) throws {
+    public init(_ model: PublicModelConfig) throws {
         guard model.source == "gguf", !model.file.isEmpty else {
             throw BlackTeamError("Choose a local GGUF model in Models before hosting an Instant Cluster.")
         }

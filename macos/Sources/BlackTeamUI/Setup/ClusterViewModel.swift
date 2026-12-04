@@ -86,7 +86,7 @@ final class ClusterViewModel: ObservableObject {
     func cancelCommitment() { commitmentTarget = nil }
 
     /// "Lock In & Cluster" from the commitment sheet.
-    func confirmCommitment(model: ModelConfig?) async {
+    func confirmCommitment(model: PublicModelConfig?) async {
         guard let target = commitmentTarget else { return }
         commitmentTarget = nil
         switch target {
@@ -167,7 +167,7 @@ final class ClusterViewModel: ObservableObject {
         await coordinator.dismissDisconnectedPeerNotice()
     }
 
-    func reloadOnRemainingDevices(model: ModelConfig?) async {
+    func reloadOnRemainingDevices(model: PublicModelConfig?) async {
         guard let coordinator else { return }
         await run {
             guard let model else { throw BlackTeamError("Choose a local GGUF model before clustering.") }
