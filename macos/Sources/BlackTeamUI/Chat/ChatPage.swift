@@ -181,6 +181,7 @@ struct ComposerBar: View {
     @Environment(\.btTheme) private var theme
     @Environment(\.btFlatLayout) private var flatLayout
     @State private var dropping = false
+    @StateObject private var dictation = MacVoiceDictation()
 
     var body: some View {
         let key = model.draftKey
@@ -207,9 +208,17 @@ struct ComposerBar: View {
                 modelMenu
                 thinkingMenu
                 permissionMenu
+                VoiceDictationButton(dictation: dictation, currentText: text, enabled: available && model.pending == nil) { updated in
+                    drafts.set(key, message: updated)
+                }
                 sendButton(kind: kind, activeJob: activeJob, canSend: canSend)
             }
+            if let micError = dictation.errorMessage {
+                Text(micError).font(BTFont.mono(10.5)).foregroundStyle(theme.muted)
+                    .padding(.leading, 6)
+            }
         }
+        .onDisappear { dictation.stop() }
         .padding(.horizontal, 18).padding(.vertical, 12)
         .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(theme.surface))
         .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).inset(by: 0.5).stroke(theme.line, lineWidth: 1))
@@ -375,6 +384,7 @@ struct ComposerBar: View {
     }
 
     private func submit() {
+        dictation.stop()
         let key = model.draftKey
         let draft = drafts.draft(key)
         let text = model.pending?.message ?? draft.message.trimmingCharacters(in: .whitespacesAndNewlines)

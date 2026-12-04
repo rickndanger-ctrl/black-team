@@ -44,6 +44,8 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSHumanReadableCopyright</key><string>AGPL-3.0-only</string>
   <key>NSLocalNetworkUsageDescription</key><string>Black Team uses your local network to find other Black Team Macs for Instant Cluster, so they can lend each other memory.</string>
   <key>NSBonjourServices</key><array><string>_blackteam-rpc._tcp</string></array>
+  <key>NSMicrophoneUsageDescription</key><string>Black Team uses your microphone for voice dictation in the chat box.</string>
+  <key>NSSpeechRecognitionUsageDescription</key><string>Black Team uses Apple Speech Recognition to transcribe your voice directly into the chat box.</string>
 </dict></plist>
 PLIST
 ICONSET="$(mktemp -d)/AppIcon.iconset"
