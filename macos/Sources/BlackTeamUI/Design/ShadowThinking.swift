@@ -60,24 +60,33 @@ struct BlackTeamMascot: View {
                 let wave = sin(t * 2.8) * 7.0
                 let hop = -abs(sin(t * 4.6)) * min(4.0, size * 0.11)
                 let shimmer = (sin(t * 3.2) + 1.0) * 0.5
-                themedMascot(glintPhase: shimmer, wave: wave, hop: hop)
+                let flap = sin(t * 9.0)
+                // Playful 6.5s cycle: slides stealth shades ON for ~3.6s, then slides them OFF for ~2.9s to peek!
+                let cycle = t.truncatingRemainder(dividingBy: 6.5)
+                let shadesAmount: Double = {
+                    if cycle < 0.35 { return cycle / 0.35 }
+                    if cycle < 3.6 { return 1.0 }
+                    if cycle < 3.95 { return 1.0 - (cycle - 3.6) / 0.35 }
+                    return 0.0
+                }()
+                themedMascot(glintPhase: shimmer, wave: wave, hop: hop, flap: flap, shadesAmount: wearingShades ? shadesAmount : 0)
             }
         } else {
-            themedMascot(glintPhase: 0.4, wave: 0, hop: 0)
+            themedMascot(glintPhase: 0.4, wave: 0, hop: 0, flap: 0, shadesAmount: wearingShades ? 1.0 : 0)
         }
     }
 
-    @ViewBuilder private func themedMascot(glintPhase: Double, wave: Double, hop: CGFloat) -> some View {
+    @ViewBuilder private func themedMascot(glintPhase: Double, wave: Double, hop: CGFloat, flap: Double, shadesAmount: Double) -> some View {
         if let nsImage = Self.cachedImage {
             switch theme.id {
             case .light:
-                characterLayer(nsImage: nsImage, iconSize: size, glintPhase: glintPhase)
+                characterLayer(nsImage: nsImage, iconSize: size, glintPhase: glintPhase, flap: flap, shadesAmount: shadesAmount)
                     .rotationEffect(.degrees(wave), anchor: .bottom)
                     .offset(y: hop)
                     .frame(width: size, height: size)
 
             case .ghost:
-                ghostCostumeMascot(nsImage: nsImage, iconSize: size, glintPhase: glintPhase)
+                ghostCostumeMascot(nsImage: nsImage, iconSize: size, glintPhase: glintPhase, flap: flap, shadesAmount: shadesAmount)
                     .rotationEffect(.degrees(wave), anchor: .bottom)
                     .offset(y: hop)
                     .frame(width: size, height: size)
@@ -89,7 +98,7 @@ struct BlackTeamMascot: View {
                 ZStack(alignment: .bottom) {
                     CovertSpotlightBackdrop()
                         .frame(width: stageW, height: stageH)
-                    characterLayer(nsImage: nsImage, iconSize: iconSize, glintPhase: glintPhase)
+                    characterLayer(nsImage: nsImage, iconSize: iconSize, glintPhase: glintPhase, flap: flap, shadesAmount: shadesAmount)
                         .rotationEffect(.degrees(wave), anchor: .bottom)
                         .offset(y: hop - stageH * 0.08)
                 }
@@ -100,17 +109,21 @@ struct BlackTeamMascot: View {
         }
     }
 
-    private func characterLayer(nsImage: NSImage, iconSize: CGFloat, glintPhase: Double) -> some View {
+    private func characterLayer(nsImage: NSImage, iconSize: CGFloat, glintPhase: Double, flap: Double, shadesAmount: Double) -> some View {
         ZStack {
+            if animated && !flatLayout {
+                FlappingWingsOverlay(iconSize: iconSize, flap: flap)
+            }
             Image(nsImage: nsImage)
                 .resizable()
                 .interpolation(.high)
                 .aspectRatio(contentMode: .fit)
-            if wearingShades {
+            if shadesAmount > 0.01 {
                 StealthSunglasses(glintPhase: glintPhase)
                     .frame(width: iconSize * 0.44, height: iconSize * 0.145)
                     .rotationEffect(.degrees(-5.5))
-                    .offset(x: iconSize * 0.036, y: -iconSize * 0.075)
+                    .offset(x: iconSize * 0.036, y: -iconSize * 0.075 - CGFloat(1.0 - shadesAmount) * iconSize * 0.14)
+                    .opacity(shadesAmount)
             }
         }
         .frame(width: iconSize, height: iconSize)
@@ -118,8 +131,11 @@ struct BlackTeamMascot: View {
 
     /// Ghost-mode costume: matte off-white draped sheet over the charcoal body with scalloped hem,
     /// `/` slash antenna poking out top, and clean eye holes cut right over his sideways sneaky eyes.
-    private func ghostCostumeMascot(nsImage: NSImage, iconSize: CGFloat, glintPhase: Double) -> some View {
+    private func ghostCostumeMascot(nsImage: NSImage, iconSize: CGFloat, glintPhase: Double, flap: Double, shadesAmount: Double) -> some View {
         ZStack {
+            if animated && !flatLayout {
+                FlappingWingsOverlay(iconSize: iconSize, flap: flap)
+            }
             // Base mascot (tilted `/` antenna pokes cleanly above the sheet, feet peek just under the hem)
             Image(nsImage: nsImage)
                 .resizable()
@@ -147,14 +163,39 @@ struct BlackTeamMascot: View {
                 .shadow(color: .black.opacity(0.24), radius: max(1.5, iconSize * 0.04), y: 2)
                 .frame(width: iconSize, height: iconSize)
 
-            if wearingShades {
+            if shadesAmount > 0.01 {
                 StealthSunglasses(glintPhase: glintPhase)
                     .frame(width: iconSize * 0.44, height: iconSize * 0.145)
                     .rotationEffect(.degrees(-5.5))
-                    .offset(x: iconSize * 0.036, y: -iconSize * 0.075)
+                    .offset(x: iconSize * 0.036, y: -iconSize * 0.075 - CGFloat(1.0 - shadesAmount) * iconSize * 0.14)
+                    .opacity(shadesAmount)
             }
         }
         .frame(width: iconSize, height: iconSize)
+    }
+}
+
+/// Matte charcoal little side flippers/wings that flap rhythmically at the mascot's shoulders while working.
+private struct FlappingWingsOverlay: View {
+    let iconSize: CGFloat
+    let flap: Double
+
+    var body: some View {
+        let wingColor = Color(red: 0.14, green: 0.135, blue: 0.13)
+        let w = iconSize * 0.19
+        let h = iconSize * 0.11
+        ZStack {
+            Capsule()
+                .fill(wingColor)
+                .frame(width: w, height: h)
+                .rotationEffect(.degrees(-28 + flap * 28), anchor: .trailing)
+                .offset(x: -iconSize * 0.36, y: iconSize * 0.07)
+            Capsule()
+                .fill(wingColor)
+                .frame(width: w, height: h)
+                .rotationEffect(.degrees(22 - flap * 28), anchor: .leading)
+                .offset(x: iconSize * 0.36, y: iconSize * 0.04)
+        }
     }
 }
 
@@ -363,12 +404,14 @@ struct ShadowThinkingStatus: View {
         HStack(spacing: 11) {
             BlackTeamMascot(size: 34, animated: activity.glowing && usesWittyStatus, wearingShades: usesWittyStatus)
             if usesWittyStatus && !flatLayout {
-                TimelineView(.periodic(from: startedAt, by: 2.8)) { context in
-                    let step = Int(max(0, context.date.timeIntervalSince(startedAt)) / 2.8)
+                TimelineView(.animation(minimumInterval: 1.0 / 20.0)) { context in
+                    let elapsed = max(0, context.date.timeIntervalSince(startedAt))
+                    let step = Int(elapsed / 2.8)
                     let phrase = ShadowThinkingCatalog.phrase(at: step, seed: seed)
+                    let pulse = 0.48 + 0.52 * (0.5 + 0.5 * sin(elapsed * 3.4))
                     Text(phrase)
                         .font(BTFont.mono(11.5, .medium))
-                        .foregroundStyle(theme.accent)
+                        .foregroundStyle(theme.accent.opacity(pulse))
                         .id(phrase)
                         .transition(.opacity)
                         .animation(.easeInOut(duration: 0.25), value: phrase)
