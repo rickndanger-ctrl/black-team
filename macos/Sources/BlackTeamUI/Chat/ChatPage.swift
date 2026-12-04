@@ -111,7 +111,7 @@ struct ChatEmpty: View {
         let code = model.currentKind == .agent
         VStack(spacing: 0) {
             BlackTeamMascot(size: 68, animated: false).padding(.bottom, 14)
-            Text(code ? "Ready to work." : "How can I help?").font(BTFont.body(22, .medium)).tracking(-0.4).foregroundStyle(theme.ink)
+            Text(code ? "Ready to work." : "How can I help?").font(BTFont.body(22, .medium)).tracking(-0.4).foregroundStyle(theme.accent)
                 .btLines(22, 1.4)
         }
         .padding(.horizontal, 20).padding(.vertical, 64)
