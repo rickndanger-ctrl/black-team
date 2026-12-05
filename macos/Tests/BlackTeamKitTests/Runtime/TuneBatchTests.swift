@@ -1,0 +1,199 @@
+import XCTest
+@testable import BlackTeamKit
+
+private let GiB = 1024 * 1024 * 1024
+private let MiB = 1024 * 1024
+
+/// A llama-server that knows every flag the tuner cares about, batch sizes included.
+private let batchHelp = """
+--port N  --threads N  --threads-batch N  --batch-size N  --ubatch-size N  --cache-ram N  --flash-attn  --cache-type-k  --cache-type-v
+--jinja  --no-webui  --alias  --n-gpu-layers N  --rpc SERVERS  --tensor-split N
+"""
+
+private let cluster = ClusterLaunchPlan(rpcTargets: ["127.0.0.1:51021"], tensorSplit: [40, 60], totalPoolGiB: 30, perNodeAllocatedGiB: [8, 12])
+
+/// A 16 GiB guest lending 6 GiB with plenty left: the watchdog is calm and the lending margin (5,632 MiB) is kept.
+private let calmGuest = TuneGuestSample(name: "Guest", totalBytes: 16 * GiB, availableBytes: 10 * GiB, rpcServerRSS: 4 * GiB, leasedBytes: 6 * GiB)
+
+/// The prompts the speed test sent, by word count.
+private final class PromptLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _words: [Int] = []
+    var words: [Int] { lock.lock(); defer { lock.unlock() }; return _words }
+    func add(_ count: Int) { lock.lock(); _words.append(count); lock.unlock() }
+}
+
+final class TuneBatchTests: XCTestCase {
+    let machine = TuneHardware(cpu: "Test CPU", cores: 6, threads: 12, memoryTotal: 32 * GiB, memoryAvailable: 24 * GiB)
+
+    // MARK: Saved settings
+
+    func testOldSavedSettingsWithoutBatchSizesDecodeAsNotTuned() throws {
+        let old = #"{"threads":6,"context":32768,"gpuLayers":0,"draft":true}"#
+        let settings = try JSONDecoder().decode(TuneSettings.self, from: Data(old.utf8))
+        XCTAssertEqual(settings, TuneSettings(threads: 6, context: 32768, gpuLayers: 0, draft: true))
+        XCTAssertNil(settings.batch)
+        XCTAssertNil(settings.ubatch)
+        XCTAssertNil(settings.launchBatch)
+        // A whole stored entry from before, too.
+        let entry = #"{"key":"k","name":"M","kind":"tuned","settings":\#(old),"speed":{"promptTokensPerSecond":50,"generationTokensPerSecond":10,"memoryBytes":0},"date":"2026-01-01T00:00:00Z","launches":3,"tried":[]}"#
+        XCTAssertNil(try JSONDecoder().decode(TuneEntry.self, from: Data(entry.utf8)).settings?.launchBatch)
+        // Untuned settings are saved without the keys; tuned ones round-trip.
+        let text = String(decoding: try JSONEncoder().encode(settings), as: UTF8.self)
+        XCTAssertFalse(text.contains("batch"))
+        let tuned = TuneSettings(threads: 6, context: 32768, batch: 1024, ubatch: 512)
+        XCTAssertEqual(try JSONDecoder().decode(TuneSettings.self, from: JSONEncoder().encode(tuned)), tuned)
+        XCTAssertEqual(tuned.launchBatch, LaunchBatch(batch: 1024, ubatch: 512))
+    }
+
+    func testAStoredBatchReachesTheLaunchAndAnUntunedOneClearsIt() throws {
+        let files = try RuntimeFixture(self)
+        let model = files.config.model
+        defer { TunedBatches.shared.set(nil, for: model.file) }
+        let store = TuningStore(stateDir: files.stateDir)
+        let fingerprint = tuneFingerprint(model: model, hardware: machine)
+        var entry = TuneEntry(key: keyOf(model), name: model.name, kind: "tuned", settings: TuneSettings(threads: 3, context: 32768, batch: 512, ubatch: 256),
+                              speed: TuneSpeed(promptTokensPerSecond: 50, generationTokensPerSecond: 10), fingerprint: fingerprint,
+                              date: "2026-01-01T00:00:00Z", launches: 4, tried: [])
+        try store.save(entry)
+        let hook = tunedLaunch(store: store, hardware: { self.machine })
+        let started = hook(model)
+        XCTAssertEqual(TunedBatches.shared.batch(for: model.file), LaunchBatch(batch: 512, ubatch: 256))
+        let plan = planLaunch(model: started, port: 1, keyFile: "/k", cores: 6, help: batchHelp)
+        XCTAssertEqual(plan.args[plan.args.firstIndex(of: "--batch-size")! + 1], "512")
+        XCTAssertEqual(plan.args[plan.args.firstIndex(of: "--ubatch-size")! + 1], "256")
+        // A result without batch sizes leaves today's defaults.
+        entry.settings = TuneSettings(threads: 3, context: 32768)
+        try store.save(entry)
+        _ = hook(model)
+        XCTAssertNil(TunedBatches.shared.batch(for: model.file))
+        let untuned = planLaunch(model: model, port: 1, keyFile: "/k", cores: 6, help: batchHelp)
+        XCTAssertEqual(untuned.args[untuned.args.firstIndex(of: "--batch-size")! + 1], "256")
+    }
+
+    // MARK: Candidates
+
+    func testAClusterLaunchTriesTheFiveBatchPairs() {
+        let pairs = tuneBatchCandidates(support: supportOf(batchHelp), cluster: cluster).map { [$0.batch, $0.ubatch] }
+        XCTAssertEqual(pairs, [[128, 64], [256, 128], [512, 256], [1024, 512], [2048, 512]])
+        // Nothing to try alone, or with a build that has no batch flags.
+        XCTAssertEqual(tuneBatchCandidates(support: supportOf(batchHelp), cluster: nil), [])
+        XCTAssertEqual(tuneBatchCandidates(support: supportOf(batchHelp), cluster: ClusterLaunchPlan(rpcTargets: [], tensorSplit: [], totalPoolGiB: 0, perNodeAllocatedGiB: [])), [])
+        XCTAssertEqual(tuneBatchCandidates(support: supportOf("--port N --threads N --rpc SERVERS"), cluster: cluster), [])
+    }
+
+    // MARK: Rejection
+
+    func testBatchPairsThatAreUnsafeOrSlowerAtWritingAreRejectedWithANote() {
+        let baseline = TuneSpeed(promptTokensPerSecond: 100, generationTokensPerSecond: 10)
+        let faster = TuneSpeed(promptTokensPerSecond: 200, generationTokensPerSecond: 10)
+        XCTAssertNil(tuneBatchRejection(speed: faster, failure: nil, guests: [calmGuest], baseline: baseline))
+        XCTAssertNil(tuneBatchRejection(speed: TuneSpeed(promptTokensPerSecond: 200, generationTokensPerSecond: 9.1), failure: nil, guests: [], baseline: baseline))
+
+        let failed = tuneBatchRejection(speed: nil, failure: "Out of memory.", guests: [], baseline: baseline)
+        XCTAssertEqual(failed, "Did not start: Out of memory.")
+
+        // RPC memory 1 GiB over its lease: the watchdog trips.
+        var greedy = calmGuest
+        greedy.rpcServerRSS = 7 * GiB
+        XCTAssertTrue(tuneBatchRejection(speed: faster, failure: nil, guests: [calmGuest, greedy], baseline: baseline)?.hasPrefix("Memory watchdog on Guest:") == true)
+        var starved = calmGuest
+        starved.availableBytes = 512 * MiB
+        XCTAssertTrue(tuneBatchRejection(speed: faster, failure: nil, guests: [starved], baseline: baseline)?.contains("below 1 GiB") == true)
+
+        // Below the 5,632 MiB lending reserve of a 16 GiB guest, but not far enough for the watchdog.
+        var tight = calmGuest
+        tight.availableBytes = 5400 * MiB
+        XCTAssertEqual(tuneBatchRejection(speed: faster, failure: nil, guests: [tight], baseline: baseline), "Left Guest under its safe memory margin.")
+
+        XCTAssertEqual(tuneBatchRejection(speed: TuneSpeed(promptTokensPerSecond: 300, generationTokensPerSecond: 8.9), failure: nil, guests: [calmGuest], baseline: baseline),
+                       "Writing speed dropped more than 10%.")
+    }
+
+    // MARK: The tuner
+
+    private func tuner(behave: @escaping @Sendable (LaunchBatch?) -> (TuneRig.Behaviour, [TuneGuestSample]),
+                       options: TuneOptions? = nil, prompts: PromptLog) throws -> (tuner: ModelTuner, model: ModelConfig, rig: TuneRig, store: TuningStore) {
+        let files = try RuntimeFixture(self)
+        let model = files.config.model
+        let rig = TuneRig()
+        rig.behave = { started in behave(TunedBatches.shared.batch(for: started.file)).0 }
+        let store = TuningStore(stateDir: files.stateDir)
+        let hardware = machine
+        let environment = TuneEnvironment(help: { _ in batchHelp }, hardware: { hardware }, memory: { _ in rig.resident }, uptime: { rig.clock },
+                                          now: { Date(timeIntervalSince1970: 1_800_000_000) },
+                                          guests: { behave(TunedBatches.shared.batch(for: model.file)).1 })
+        let trial: @Sendable (ConfigStore, Int) -> BackendRuntime = { scratch, _ in TrialRuntime(rig, (try? scratch.read().model) ?? ModelConfig()) }
+        let fetch = rig.fetch
+        let logged: HTTPFetch = { request in
+            if let body = request.httpBody, let prompt = try? JSONValue.parse(body)["prompt"]?.string {
+                prompts.add(prompt.split(separator: " ").count)
+            }
+            return try await fetch(request)
+        }
+        var settings = options ?? TuneOptions()
+        if options == nil { settings.maxLaunches = 1 }
+        let tuner = ModelTuner(main: StubRuntime(), configStore: files.store, store: store, trial: trial, fetch: logged, environment: environment, options: settings)
+        return (tuner, model, rig, store)
+    }
+
+    func testTheClusterTunerKeepsTheFastestSafeBatchPairAndNotesEveryRejection() async throws {
+        let prompts = PromptLog()
+        var tight = calmGuest
+        tight.availableBytes = 5400 * MiB
+        var greedy = calmGuest
+        greedy.rpcServerRSS = 7 * GiB
+        let setup = try tuner(behave: { pair in
+            switch pair.map({ [$0.batch, $0.ubatch] }) {
+            case nil: return (.init(prompt: 100, generation: 10), [calmGuest])
+            case [128, 64]?: return (.init(failure: "Out of memory."), [calmGuest])
+            case [256, 128]?: return (.init(prompt: 150, generation: 10), [greedy])
+            case [512, 256]?: return (.init(prompt: 200, generation: 10), [tight])
+            case [1024, 512]?: return (.init(prompt: 300, generation: 8.5), [calmGuest])
+            default: return (.init(prompt: 120, generation: 9.5), [calmGuest])
+            }
+        }, prompts: prompts)
+        defer { TunedBatches.shared.set(nil, for: setup.model.file) }
+
+        let entry = try await setup.tuner.optimize(setup.model, cluster: cluster)
+        XCTAssertEqual(entry.settings?.launchBatch, LaunchBatch(batch: 2048, ubatch: 512))
+        XCTAssertEqual(setup.store.entry(entry.key)?.settings?.batch, 2048)
+        // The first measurement, the usual batch sizes, then the five pairs.
+        XCTAssertEqual(entry.launches, 7)
+        func note(_ label: String) -> String? { entry.tried.first { $0.label == label }?.note }
+        XCTAssertEqual(note("batch 128/64"), "Did not start: Out of memory.")
+        XCTAssertTrue(note("batch 256/128")?.hasPrefix("Memory watchdog on Guest:") == true)
+        XCTAssertEqual(note("batch 512/256"), "Left Guest under its safe memory margin.")
+        XCTAssertEqual(note("batch 1024/512"), "Writing speed dropped more than 10%.")
+        XCTAssertNil(note("batch 2048/512"))
+        XCTAssertEqual(entry.tried.first { $0.label == "usual batch sizes" }?.promptTokensPerSecond, 100)
+        // The batch test reads a long text (8-12k tokens at ~1.3 tokens a word); the first measurement a short one.
+        // Seven launches, six speed tests: 128/64 never started.
+        XCTAssertEqual(prompts.words.count, 6)
+        XCTAssertLessThan(prompts.words[0], 1000)
+        for words in prompts.words.dropFirst() { XCTAssertTrue((6200...9200).contains(words), "\(words) words") }
+        // The pair under test was only lent to the launch: nothing is left behind.
+        XCTAssertNil(TunedBatches.shared.batch(for: setup.model.file))
+        XCTAssertTrue(entry.summary().contains("batch 2048/512"))
+    }
+
+    func testWhenNoPairWinsTheUsualBatchSizesStay() async throws {
+        let prompts = PromptLog()
+        let setup = try tuner(behave: { pair in
+            pair == nil ? (.init(prompt: 100, generation: 10), [calmGuest]) : (.init(prompt: 101, generation: 10), [calmGuest])
+        }, prompts: prompts)
+        let entry = try await setup.tuner.optimize(setup.model, cluster: cluster)
+        XCTAssertNil(entry.settings?.batch)
+        XCTAssertNil(entry.settings?.ubatch)
+        XCTAssertEqual(entry.tried.filter { $0.note == "Not faster." }.count, 5)
+    }
+
+    func testWithoutAClusterNoBatchSizesAreTried() async throws {
+        let prompts = PromptLog()
+        let setup = try tuner(behave: { _ in (.init(prompt: 100, generation: 10), [calmGuest]) }, prompts: prompts)
+        let entry = try await setup.tuner.optimize(setup.model)
+        XCTAssertNil(entry.settings?.batch)
+        XCTAssertEqual(entry.launches, 1)
+        XCTAssertFalse(entry.tried.contains { $0.label.contains("batch") })
+    }
+}

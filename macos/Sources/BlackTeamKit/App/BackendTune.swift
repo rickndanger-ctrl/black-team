@@ -9,6 +9,8 @@ final class TuneState: @unchecked Sendable {
     private let lock = NSLock()
     private var active = false
     private var key = "", name = "", server = false
+    /// True when Black Team started this run itself, the first time the model loaded here (Runtime/AutoTune.swift).
+    private var auto = false
     private var message = "", log: [String] = []
     private var started: Date?
     private var budget: Double = 0
@@ -16,12 +18,13 @@ final class TuneState: @unchecked Sendable {
     private var task: Task<Void, Never>?
 
     var running: Bool { lock.lock(); defer { lock.unlock() }; return active }
+    var automatic: Bool { lock.lock(); defer { lock.unlock() }; return active && auto }
 
     /// False when one is already running.
-    func begin(key: String, name: String, server: Bool, budget: Double) -> Bool {
+    func begin(key: String, name: String, server: Bool, budget: Double, auto: Bool = false) -> Bool {
         lock.lock(); defer { lock.unlock() }
         if active { return false }
-        active = true; self.key = key; self.name = name; self.server = server; self.budget = budget
+        active = true; self.key = key; self.name = name; self.server = server; self.budget = budget; self.auto = auto
         message = "Starting\u{2026}"; log = []; started = Date(); error = ""; done = false; stopped = false; summary = ""
         return true
     }
@@ -46,7 +49,7 @@ final class TuneState: @unchecked Sendable {
     var json: JSONValue {
         lock.lock(); defer { lock.unlock() }
         let elapsed = started.map { Date().timeIntervalSince($0) } ?? 0
-        return ["running": .bool(active), "key": .string(key), "name": .string(name), "server": .bool(server), "message": .string(message),
+        return ["running": .bool(active), "key": .string(key), "name": .string(name), "server": .bool(server), "auto": .bool(auto), "message": .string(message),
                 "log": .array(log.map { .string($0) }), "elapsedSeconds": .number(active ? elapsed.rounded() : 0), "budgetSeconds": .number(budget),
                 "error": .string(error), "done": .bool(done), "stopped": .bool(stopped), "summary": .string(summary)]
     }
@@ -79,14 +82,17 @@ extension Backend {
     /// running); a model on a server somebody else runs is only measured; a cloud model throws. Returns `.skipped("busy")` while a
     /// response is being written, or another setup action or optimization is running.
     @discardableResult
-    public func optimize(key: String) async throws -> OptimizeStart {
+    public func optimize(key: String) async throws -> OptimizeStart { try await optimize(key: key, auto: false) }
+
+    /// `auto`: Black Team started this itself (Runtime/AutoTune.swift); the window shows it as a notice with a Skip.
+    func optimize(key: String, auto: Bool) async throws -> OptimizeStart {
         guard let model = savedModels.find(key) else { throw BlackTeamError("That model is not in your list.") }
         if model.source == "cloud" { throw BlackTeamError("A cloud model runs at its service, so there is nothing to optimize on \(Place.this).") }
         if model.source == "gguf" { _ = try validateModelFiles(model, cloud: cloudRules) }
         if locked({ closing }) { return .skipped("closing") }
         if isBusy { return .skipped("busy") }
         let server = model.source == "server"
-        guard tuneState.begin(key: key, name: model.name, server: server, budget: TuneOptions().budgetSeconds) else { return .skipped("busy") }
+        guard tuneState.begin(key: key, name: model.name, server: server, budget: TuneOptions().budgetSeconds, auto: auto) else { return .skipped("busy") }
         do { try claimSetup() } catch { tuneState.abandon(); return .skipped("busy") }
         let state = tuneState, tuner = makeTuner()
         let task = Task { [self] in
@@ -99,12 +105,15 @@ extension Backend {
                     entry = try await tuner.optimize(model, report: { state.report($0) }, apply: { [self] entry in try applyTunedContext(entry, to: model) })
                 }
                 state.finish(error: nil, summary: entry.summary(draftFile: model.draft))
+                autoTuneFinished(model, auto: auto, outcome: .done)
             } catch is CancellationError {
                 state.finish(error: nil, stopped: true)
+                autoTuneFinished(model, auto: auto, outcome: .stopped)
             } catch let skipped as TuneSkipped {
                 state.finish(error: "Not started: \(skipped.reason).")
             } catch {
                 state.finish(error: messageOf(error))
+                autoTuneFinished(model, auto: auto, outcome: .failed(messageOf(error)))
             }
         }
         state.hold(task)

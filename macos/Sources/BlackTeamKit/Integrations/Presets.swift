@@ -1,8 +1,13 @@
 import Foundation
 
 /// What each known harness needs to talk to the model Black Team is using.
-/// A preset only supplies arguments, environment and, for two harnesses, a small settings
-/// file in Black Team's own data folder. It never edits the harness's own configuration.
+/// A preset only supplies arguments, environment and, for some harnesses, a small settings
+/// file or a home folder in Black Team's own data folder. It never edits the harness's own configuration.
+///
+/// Every preset launches the harness lean: a local model reads the whole first request before it
+/// answers, so each one leaves out the person's global instruction files, memory, plugins and skills,
+/// MCP servers, web search and telemetry, using only options the harness itself documents.
+/// The core coding tools (read and edit files, run commands) stay.
 
 private let hours = 6 * 60 * 60 * 1000
 
@@ -26,8 +31,11 @@ public struct PresetBuild: Sendable {
     public var files: [(name: String, content: JSONValue)]
     /// The harness serves a page on this computer and prints its address; the launcher opens it.
     public var opensLocalPage: Bool
-    public init(args: [String] = [], env: [String: String] = [:], files: [(name: String, content: JSONValue)] = [], opensLocalPage: Bool = false) {
-        self.args = args; self.env = env; self.files = files; self.opensLocalPage = opensLocalPage
+    /// `dir` must exist even when no file is written: the harness uses it as its home folder.
+    public var usesDir: Bool
+    public init(args: [String] = [], env: [String: String] = [:], files: [(name: String, content: JSONValue)] = [],
+                opensLocalPage: Bool = false, usesDir: Bool = false) {
+        self.args = args; self.env = env; self.files = files; self.opensLocalPage = opensLocalPage; self.usesDir = usesDir
     }
 }
 
@@ -58,15 +66,19 @@ private func stripV1(_ endpoint: String) -> String {
 public let PRESETS: [HarnessPreset] = [
     HarnessPreset(id: "claude", name: "Claude Code", command: "claude") { v in
         // Needs a server that also speaks the Anthropic Messages API: llama.cpp, Ollama and LM Studio do.
-        PresetBuild(args: [], env: [
+        // --bare: a minimal system prompt and the Bash, Read and Edit tools; no CLAUDE.md, auto memory,
+        // hooks, plugins or claude.ai sign-in. --strict-mcp-config with no --mcp-config: no MCP servers.
+        PresetBuild(args: ["--bare", "--strict-mcp-config"], env: [
             "ANTHROPIC_BASE_URL": stripV1(v.endpoint), "ANTHROPIC_AUTH_TOKEN": v.key, "ANTHROPIC_MODEL": v.model,
             "ANTHROPIC_DEFAULT_OPUS_MODEL": v.model, "ANTHROPIC_DEFAULT_SONNET_MODEL": v.model, "ANTHROPIC_DEFAULT_HAIKU_MODEL": v.model,
             "ANTHROPIC_SMALL_FAST_MODEL": v.model, "CLAUDE_CODE_SUBAGENT_MODEL": v.model,
             "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1", "DISABLE_PROMPT_CACHING": "1",
             "CLAUDE_CODE_MAX_CONTEXT_TOKENS": String(v.context), "CLAUDE_CODE_MAX_OUTPUT_TOKENS": String(min(8192, v.context / 4)),
             // A local model can take minutes to read a long prompt; the stock deadlines assume a data centre.
-            "API_TIMEOUT_MS": String(hours), "CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS": "1800000",
+            "API_TIMEOUT_MS": String(hours), "CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS": String(hours),
             "CLAUDE_ENABLE_BYTE_WATCHDOG": "0", "CLAUDE_ENABLE_STREAM_WATCHDOG": "0", "API_FORCE_IDLE_TIMEOUT": "0",
+            "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
+            "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL": "1",
         ])
     },
     HarnessPreset(id: "codex", name: "Codex", command: "codex") { v in
@@ -75,8 +87,15 @@ public let PRESETS: [HarnessPreset] = [
             ("model_providers.black_team.base_url", .string(v.endpoint)), ("model_providers.black_team.wire_api", "responses"),
             ("model_providers.black_team.env_key", "OPENAI_API_KEY"), ("model_providers.black_team.stream_idle_timeout_ms", .number(Double(hours))),
             ("model", .string(v.model)), ("model_context_window", .number(Double(v.context))), ("web_search", "disabled"),
+            // No AGENTS.md, skills list, plugins, connectors, subagent or goal tools, memories, hooks or image viewer;
+            // no analytics, feedback, update check or background recaps.
+            ("project_doc_max_bytes", 0), ("skills.include_instructions", false), ("skills.bundled.enabled", false),
+            ("features.plugins", false), ("features.apps", false), ("features.multi_agent", false), ("features.goals", false),
+            ("features.memories", false), ("features.hooks", false), ("features.view_image", false),
+            ("analytics.enabled", false), ("feedback.enabled", false), ("check_for_update_on_startup", false), ("tui.auto_recap", false),
         ]
-        return PresetBuild(args: pairs.flatMap { ["-c", "\($0.0)=\($0.1.text())"] })
+        // Its own home folder: none of the person's ~/.codex config, global AGENTS.md, MCP servers, skills or sign-in.
+        return PresetBuild(args: pairs.flatMap { ["-c", "\($0.0)=\($0.1.text())"] }, env: ["CODEX_HOME": v.dir], usesDir: true)
     },
     HarnessPreset(id: "pi", name: "Pi", command: "pi") { v in
         let model: JSONValue = ["id": .string(v.model), "name": .string(v.name), "reasoning": false, "input": ["text"],
@@ -84,16 +103,25 @@ public let PRESETS: [HarnessPreset] = [
             "contextWindow": .number(Double(v.context)), "maxTokens": maxTokens(v.context)]
         let provider: JSONValue = ["baseUrl": .string(v.endpoint), "api": "openai-completions", "apiKey": .string(v.key),
             "compat": ["supportsDeveloperRole": false, "maxTokensField": "max_tokens"], "models": [model]]
-        return PresetBuild(args: ["--provider", "black-team", "--model", v.model],
+        return PresetBuild(args: ["--provider", "black-team", "--model", v.model,
+                                  "--no-context-files", "--no-skills", "--no-extensions", "--no-prompt-templates"],
             env: ["PI_CODING_AGENT_DIR": v.dir, "PI_OFFLINE": "1", "PI_TELEMETRY": "0"],
             files: [("models.json", ["providers": ["black-team": provider]])])
     },
     HarnessPreset(id: "opencode", name: "OpenCode", command: "opencode") { v in
         let config: JSONValue = ["$schema": "https://opencode.ai/config.json", "model": .string("black-team/\(v.model)"),
+            "small_model": .string("black-team/\(v.model)"), "enabled_providers": ["black-team"],
+            "autoupdate": false, "share": "disabled",
+            "tools": ["webfetch": false, "websearch": false, "skill": false, "task": false, "todowrite": false, "question": false],
             "provider": ["black-team": ["npm": "@ai-sdk/openai-compatible", "name": "Black Team",
-                "options": ["baseURL": .string(v.endpoint), "apiKey": .string(v.key)],
+                // OpenCode aborts a request after options.timeout ms; false turns that off, so a slow first read of a
+                // long prompt on a local model is never cut short (checked in the 1.17.9 provider code).
+                "options": ["baseURL": .string(v.endpoint), "apiKey": .string(v.key), "timeout": false],
                 "models": [v.model: ["name": .string(v.name)]]]]]
-        return PresetBuild(args: [], env: ["OPENCODE_CONFIG_CONTENT": config.text()])
+        return PresetBuild(args: [], env: ["OPENCODE_CONFIG_CONTENT": config.text(),
+            "OPENCODE_DISABLE_CLAUDE_CODE": "1", "OPENCODE_DISABLE_EXTERNAL_SKILLS": "1", "OPENCODE_DISABLE_PROJECT_CONFIG": "1",
+            "OPENCODE_DISABLE_AUTOUPDATE": "1", "OPENCODE_DISABLE_MODELS_FETCH": "1", "OPENCODE_DISABLE_LSP_DOWNLOAD": "1",
+            "OPENCODE_DISABLE_DEFAULT_PLUGINS": "1", "OPENCODE_PURE": "1"])
     },
     HarnessPreset(id: "dsh", name: "DeepSeek Harness", command: "dsh") { v in
         // The patch switches its hosted providers off, so this launch can only reach the local model.
@@ -101,12 +129,15 @@ public let PRESETS: [HarnessPreset] = [
             "models": [["id": .string(v.model), "name": .string(v.name), "contextWindow": .number(Double(v.context)),
                         "maxTokens": maxTokens(v.context), "input": ["text"]]],
             "compat": ["supportsStore": false, "supportsDeveloperRole": false, "maxTokensField": "max_tokens"],
-            "timeoutMs": 1800000, "streamIdleTimeoutMs": 1800000]
+            "timeoutMs": .number(Double(hours)), "streamIdleTimeoutMs": .number(Double(hours))]
         let patch: JSONValue = [
             ["id": "llm-deepseek", "disabled": true], ["id": "llm-deepseek-account", "disabled": true],
             ["id": "llm-pi-ai", "config": ["providers": ["black-team": provider]]],
             ["id": "agent-default-model", "config": ["provider": "black-team", "model": .string(v.model)]],
             ["id": "session-title-llm", "disabled": true],
+            // The shipped "minimal" agent preset: a one-line prompt, persistent bash and str_replace_editor only.
+            ["id": "agent-presets", "config": ["default": "minimal"]],
+            ["id": "web-search-deepseek", "disabled": true], ["id": "session-telemetry-otel", "disabled": true],
         ]
         // "web" is the interface every DeepSeek Harness has. A terminal interface is a separate add-on
         // (it needs pnpm and a matching version), so a profile named for it cannot be counted on.
@@ -114,7 +145,14 @@ public let PRESETS: [HarnessPreset] = [
             env: ["DSH_HOME": v.dir], files: [("black-team.patch.json", patch)], opensLocalPage: true)
     },
     HarnessPreset(id: "aider", name: "Aider", command: "aider") { v in
-        PresetBuild(args: ["--openai-api-base", v.endpoint, "--model", "openai/\(v.model)"], env: [:])
+        // An empty config file in place of the person's .aider.conf.yml; no repo map, URL fetching,
+        // analytics, update check or release notes.
+        PresetBuild(args: ["--openai-api-base", v.endpoint, "--model", "openai/\(v.model)", "--config", v.dir + "/aider.conf.yml",
+                           "--map-tokens", "0", "--no-detect-urls", "--disable-playwright", "--no-analytics", "--no-check-update",
+                           "--no-show-release-notes",
+                           // A cold read of a long prompt at a slow local speed: the same 6 h as the others (seconds here).
+                           "--timeout", String(hours / 1000)],
+                    env: [:], files: [("aider.conf.yml", [:])])
     },
 ]
 
@@ -129,7 +167,7 @@ public func applyPreset(_ id: String, _ values: PresetValues, stateDir: String) 
     var values = values
     values.dir = dir
     let built = found.build(values)
-    if !built.files.isEmpty {
+    if !built.files.isEmpty || built.usesDir {
         try privateDirectory(dir)
         for (name, content) in built.files {
             let file = dir + "/" + name

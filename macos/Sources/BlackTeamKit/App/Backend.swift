@@ -107,6 +107,8 @@ public final class Backend: @unchecked Sendable {
     let starterInstall = VisionInstallState()
     /// The optimization in progress or last finished (App/BackendTune.swift), and what it measures and starts with. Replaced only by tests.
     let tuneState = TuneState()
+    /// Tuning a model by itself the first time it loads on this computer (Runtime/AutoTune.swift). Idle until `startAutoTune()`.
+    let autoTune = AutoTuneController()
     var tuneEnvironment = TuneEnvironment()
     var tuneTrial: (@Sendable (ConfigStore, Int) -> BackendRuntime)?
     /// The "Set up your agents" run in progress and how far each step is (Desktop/DesktopSetup.swift). Idle until a run starts.

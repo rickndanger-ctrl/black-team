@@ -1,0 +1,27 @@
+# Changelog
+
+What changed in Black Team Agent, newest first. Versions match the release downloads.
+
+## Unreleased
+
+### Lean harness launches
+
+Claude Code, Codex, OpenCode, DeepSeek Harness, Pi and Aider now start with a much smaller first prompt. A local model reads the whole first request before it answers, so a smaller prompt means a faster first reply. Black Team leaves out your global instruction files, memory, plugins, skills, MCP servers, web search and telemetry, using only options each harness documents. The core coding tools (read and edit files, run commands) stay. Your own harness settings are never changed: Codex, Pi and DeepSeek Harness get their own home folder inside Black Team's data folder.
+
+First request for "hi", in tokens, measured against a stand-in model server with a test home that has a personal instruction file, a skill and an MCP server:
+
+| Harness | Before | After |
+| --- | ---: | ---: |
+| Claude Code | 13,542 | 1,749 |
+| Codex | 12,723 | 8,683 |
+| OpenCode | 8,233 | 5,562 |
+| DeepSeek Harness | 7,012 | about 1,461 (estimate, not yet confirmed in its web interface) |
+
+Pi and Aider were not installed, so they were not measured.
+
+### Other changes
+
+- **Warm-up before a harness opens.** The model is loaded and has answered once before the harness gets the terminal. Black Team shows progress while the model loads and reads, so you no longer wait in front of a blank harness.
+- **Longer timeouts for slow local reads.** Harnesses wait much longer for the first reply, so a long prompt on a slow computer no longer times out.
+- **Automatic tuning on first load.** The first time a model loads, Black Team tunes its settings, including batch and micro-batch sizes, for your hardware. Choose Skip to use the usual defaults.
+- **Guard-rail tests.** A test fails if any harness preset loses its lean options. An opt-in test starts each installed harness against a stand-in model server on this computer and fails if its first request grows past a set size. Run it with `BLACK_TEAM_HARNESS_BUDGET=1 swift test --filter PresetGuard` in `macos/`.
