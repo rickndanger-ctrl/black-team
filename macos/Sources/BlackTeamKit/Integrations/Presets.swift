@@ -123,7 +123,7 @@ public let PRESETS: [HarnessPreset] = [
             "compat": ["supportsDeveloperRole": false, "maxTokensField": "max_tokens"], "models": [model]]
         return PresetBuild(args: ["--provider", "black-team", "--model", v.model,
                                   "--no-skills", "--no-extensions", "--no-prompt-templates"],
-            env: ["PI_CODING_AGENT_DIR": v.dir, "PI_OFFLINE": "1", "PI_TELEMETRY": "0"],
+            env: ["PI_CODING_AGENT_DIR": v.dir, "PI_OFFLINE": "1"],
             files: [("models.json", ["providers": ["black-team": provider]])])
     },
     HarnessPreset(id: "opencode", name: "OpenCode", command: "opencode") { v in
@@ -167,14 +167,15 @@ public let PRESETS: [HarnessPreset] = [
             env: ["DSH_HOME": v.dir], files: [("black-team.patch.json", patch)], opensLocalPage: true)
     },
     HarnessPreset(id: "aider", name: "Aider", command: "aider") { v in
-        // An empty config file in place of the person's .aider.conf.yml; no repo map, URL fetching,
-        // analytics, update check or release notes.
-        PresetBuild(args: ["--openai-api-base", v.endpoint, "--model", "openai/\(v.model)", "--config", v.dir + "/aider.conf.yml",
+        // No repo map, URL fetching, analytics, update check or release notes. Aider always reads the person's
+        // ~/.aider.conf.yml (a --config file is merged with it, not used in its place) and has no switch to skip it;
+        // these options win over it.
+        PresetBuild(args: ["--openai-api-base", v.endpoint, "--model", "openai/\(v.model)",
                            "--map-tokens", "0", "--no-detect-urls", "--disable-playwright", "--no-analytics", "--no-check-update",
                            "--no-show-release-notes",
                            // A cold read of a long prompt at a slow local speed: the same 6 h as the others (seconds here).
                            "--timeout", String(hours / 1000)],
-                    env: [:], files: [("aider.conf.yml", [:])])
+                    env: [:])
     },
 ]
 

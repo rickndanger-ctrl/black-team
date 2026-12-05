@@ -57,7 +57,8 @@ final class PresetGuardTests: XCTestCase {
             // Pi's own AGENTS.md lives in PI_CODING_AGENT_DIR; the project's must still load.
             XCTAssertFalse(b.args.contains("--no-context-files"), "pi: --no-context-files drops the project's AGENTS.md")
             XCTAssertEqual(b.env["PI_CODING_AGENT_DIR"], self.dir, "pi must use its own folder")
-            XCTAssertEqual(b.env["PI_OFFLINE"], "1"); XCTAssertEqual(b.env["PI_TELEMETRY"], "0")
+            XCTAssertEqual(b.env["PI_OFFLINE"], "1")
+            XCTAssertNil(b.env["PI_TELEMETRY"], "pi 1.8 has no PI_TELEMETRY; only documented options")
         },
         "opencode": { b in
             for name in ["OPENCODE_PURE", "OPENCODE_DISABLE_CLAUDE_CODE", "OPENCODE_DISABLE_EXTERNAL_SKILLS",
@@ -88,9 +89,10 @@ final class PresetGuardTests: XCTestCase {
             for flag in ["--no-detect-urls", "--disable-playwright", "--no-analytics", "--no-check-update", "--no-show-release-notes"] {
                 XCTAssertTrue(b.args.contains(flag), "aider lost \(flag)")
             }
-            let config = try XCTUnwrap(b.args.firstIndex(of: "--config"), "aider must get its own config file")
-            XCTAssertEqual(b.args[safe: config + 1], self.dir + "/aider.conf.yml")
-            XCTAssertEqual(b.files.first { $0.name == "aider.conf.yml" }?.content, [:], "aider config must stay empty")
+            let timeout = try XCTUnwrap(b.args.firstIndex(of: "--timeout"), "aider lost --timeout")
+            XCTAssertEqual(b.args[safe: timeout + 1], "21600")
+            // A --config file is merged with ~/.aider.conf.yml, not used in its place: don't pretend otherwise.
+            XCTAssertFalse(b.args.contains("--config"))
         },
     ]
 
@@ -152,8 +154,8 @@ final class PresetGuardTests: XCTestCase {
         // Measured about 1,461 tokens (6,654 B) with a hand-made approximation of the "minimal" agent preset.
         // The run here can only use the headless profile, which ignores that preset (32,352 B, 25 tools), so it is not judged.
         "dsh": nil,
-        "pi": nil,           // not installed when measured
-        "aider": nil,        // not installed when measured
+        "pi": 8_400,         // measured 5,619 B (1.8.0, -p), 6,255 B before
+        "aider": 4_800,      // measured 3,205 B (0.86.2), 4,045 B before
     ]
 
     static let projectMarker = "PROJECT_RULES_MARKER", personalMarker = "PERSONAL_RULES_MARKER"

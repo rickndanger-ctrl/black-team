@@ -191,11 +191,9 @@ final class PresetsTests: XCTestCase {
         XCTAssertEqual(pi.args, ["--provider", "black-team", "--model", "m", "--no-skills", "--no-extensions", "--no-prompt-templates"])
         let aider = try applyPreset("aider", values, stateDir: state)
         XCTAssertEqual(aider.args, ["--openai-api-base", "http://127.0.0.1:1234/v1", "--model", "openai/m",
-                                    "--config", state + "/harnesses/aider/aider.conf.yml", "--map-tokens", "0", "--no-detect-urls",
+                                    "--map-tokens", "0", "--no-detect-urls",
                                     "--disable-playwright", "--no-analytics", "--no-check-update", "--no-show-release-notes",
                                     "--timeout", "21600"])
-        XCTAssertEqual(try JSONValue.parse(Data(contentsOf: URL(fileURLWithPath: state + "/harnesses/aider/aider.conf.yml"))), [:])
-        XCTAssertEqual(mode(state + "/harnesses/aider/aider.conf.yml"), 0o600)
         let patch = try JSONValue.parse(Data(contentsOf: URL(fileURLWithPath: state + "/harnesses/dsh/black-team.patch.json")))
         XCTAssertEqual(patch.array!.filter { $0["disabled"] == true }.map { $0["id"]!.string! },
                        ["llm-deepseek", "llm-deepseek-account", "session-title-llm", "web-search-deepseek", "session-telemetry-otel"])

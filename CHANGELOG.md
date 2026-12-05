@@ -16,8 +16,10 @@ First request for "hi", in tokens, measured against a stand-in model server with
 | Codex | 12,723 | 8,629 |
 | OpenCode | 8,233 | 5,053 |
 | DeepSeek Harness | 7,012 | about 1,461 (estimate, not yet confirmed in its web interface) |
+| Pi | 1,441 | 1,255 |
+| Aider | 977 | 783 |
 
-Pi and Aider were not installed, so they were not measured. The "after" numbers include the project's small test instruction file; a long one adds to them.
+The "after" numbers include the project's small test instruction file; a long one adds to them.
 
 ### Other changes
 
