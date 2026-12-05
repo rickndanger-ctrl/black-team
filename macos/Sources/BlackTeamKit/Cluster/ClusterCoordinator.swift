@@ -24,6 +24,8 @@ public struct ClusterSessionSnapshot: Codable, Equatable, Sendable {
     public var returningPeerNotice: ClusterPeer?
     /// A peer that dropped mid-session; the runtime has already been stopped, and the UI offers a one-click reload.
     public var disconnectedPeerNotice: String?
+    /// The model process ended on its own while this Mac was hosting a cluster; the UI offers a one-click reload.
+    public var modelStoppedNotice: String?
     public var lastError: String?
     public init() {}
 }
@@ -35,9 +37,16 @@ public protocol ClusterRuntimeControl: Sendable {
     func setClusterPlan(_ plan: ClusterLaunchPlan?) async
     func start() async throws -> String
     func stop(force: Bool) async throws
+    /// Told when the model process ends without being stopped.
+    func setUnexpectedExitHandler(_ handler: (@Sendable (String) -> Void)?) async
 }
 
 extension ModelRuntime: ClusterRuntimeControl {}
+
+/// What the host planned the cluster with, kept so a drop can re-plan on the devices that are left.
+struct ClusterPlanInputs: Equatable, Sendable {
+    var contextSize: Int, modelGiB: Double, hostSafeGiB: Double, lazyQwen4: Bool, fillOrder: ClusterFillOrder
+}
 
 /// Ties `ClusterTrustStore`, `ClusterDiscovery`, `SafeLendCalculator`, `TensorSplitPlanner`, `GuestMemoryWatchdog`
 /// and the RPC tunnels to `ModelRuntime`'s lifecycle, and enforces the pre-join commitment: nothing joins or
@@ -64,6 +73,9 @@ public actor ClusterCoordinator {
 
     // Live host clustering
     private var hostTunnels: [String: HostRPCTunnel] = [:]
+    /// The loopback proxy each active guest is reached on, and what the plan was made from: a drop re-plans on the rest.
+    private var hostTargets: [String: String] = [:]
+    private var planInputs: ClusterPlanInputs?
 
     // Live pairing window
     private var pairingServer: ClusterPairingServer?
@@ -143,6 +155,9 @@ public actor ClusterCoordinator {
         }
 
         await runtime.setClusterPlan(plan)
+        let previousTargets = hostTargets, previousInputs = planInputs
+        hostTargets = Dictionary(uniqueKeysWithValues: zip(selectedPeers.map(\.nodeId), rpcTargets))
+        planInputs = ClusterPlanInputs(contextSize: contextSize, modelGiB: modelGiB, hostSafeGiB: hostSafeGiB, lazyQwen4: lazyQwen4, fillOrder: fillOrder)
 
         if liveMode {
             do {
@@ -154,6 +169,7 @@ public actor ClusterCoordinator {
                 hostTunnels = startedTunnels
             } catch {
                 for tunnel in startedTunnels.values { await tunnel.stop() }
+                hostTargets = previousTargets; planInputs = previousInputs
                 await runtime.setClusterPlan(hostTunnels.isEmpty ? nil : snap.activePlan)
                 snap.lastError = Self.describe(error)
                 publish()
@@ -165,9 +181,11 @@ public actor ClusterCoordinator {
         snap.activePeers = selectedPeers
         snap.activePlan = plan
         snap.disconnectedPeerNotice = nil
+        snap.modelStoppedNotice = nil
         snap.returningPeerNotice = nil
         snap.lastError = nil
         publish()
+        await runtime.setUnexpectedExitHandler { [weak self] message in Task { await self?.handleModelExited(message) } }
     }
 
     /// Locks in guest lending: spawns the loopback-only `llama-rpc-server`, opens the authenticated LAN tunnel
@@ -190,6 +208,7 @@ public actor ClusterCoordinator {
     }
 
     public func stopHostCluster() async {
+        await runtime.setUnexpectedExitHandler(nil)
         await runtime.setClusterPlan(nil)
         if liveMode {
             try? await runtime.stop(force: true)
@@ -200,8 +219,43 @@ public actor ClusterCoordinator {
         snap.activePeers = []
         snap.activePlan = nil
         snap.disconnectedPeerNotice = nil
+        snap.modelStoppedNotice = nil
         snap.returningPeerNotice = nil
+        hostTargets = [:]; planInputs = nil
         publish()
+    }
+
+    /// "Uncluster & Reload": ends the cluster and starts the model again on this Mac alone, but only when it fits here.
+    /// A model that only fits the cluster is not started (it would fail on a port or on memory); the person gets a plain sentence.
+    @discardableResult
+    public func unclusterAndReload() async -> UnclusterOutcome {
+        let inputs = planInputs
+        await stopHostCluster()
+        guard let inputs else { return .stopped }
+        guard Self.fitsAlone(inputs) else { return .needsCluster }
+        do { _ = try await runtime.start(); return .reloaded } catch {
+            snap.lastError = Self.describe(error); publish()
+            return .failed(Self.describe(error))
+        }
+    }
+
+    public enum UnclusterOutcome: Equatable, Sendable {
+        case stopped, reloaded, failed(String)
+        /// This model is too big for this Mac alone, so it was not started.
+        case needsCluster
+        public var message: String? {
+            switch self {
+            case .needsCluster: return "This model needs the cluster: it does not fit on this Mac alone, so it was not reloaded. Lock the cluster in again to use it."
+            case .failed(let why): return why
+            default: return nil
+            }
+        }
+    }
+
+    /// Same sums as the planner, with no guests: does the model fit on this Mac by itself.
+    static func fitsAlone(_ inputs: ClusterPlanInputs) -> Bool {
+        (try? TensorSplitPlanner.plan(hostSafeGiB: inputs.hostSafeGiB, guests: [], rpcTargets: [], contextSize: inputs.contextSize,
+                                      modelGiB: inputs.modelGiB, lazyQwen4: inputs.lazyQwen4, fillOrder: inputs.fillOrder)) != nil
     }
 
     public func stopGuestLending() async {
@@ -423,29 +477,69 @@ public actor ClusterCoordinator {
     public func handleHostPeerDisconnected(name: String, nodeId: String, reason: String) async {
         guard snap.role == .host else { return }
         snap.activePeers.removeAll { $0.nodeId == nodeId }
+        hostTargets[nodeId] = nil
         if liveMode, let tunnel = hostTunnels.removeValue(forKey: nodeId) { await tunnel.stop() }
         snap.disconnectedPeerNotice = "\(name) disconnected mid-session. Your conversation is saved."
+        snap.modelStoppedNotice = nil
         snap.activePlan = nil
         publish()
         // Clear the stale cluster plan BEFORE stopping so the next turn never relaunches llama-server
         // pointing at a dead --rpc proxy port (which causes immediate "Compute error." failures).
         await runtime.setClusterPlan(nil)
         try? await runtime.stop(force: true)
+        // The model process is gone and its port is closed, so a connected harness is refused at once. Whatever starts next
+        // (Reload, or Start server) is planned on the devices that are left, never on the one that dropped.
+        if let plan = remainingPlan() {
+            await runtime.setClusterPlan(plan)
+            snap.activePlan = plan
+        } else if planInputs != nil {
+            snap.disconnectedPeerNotice? += " This model needs the cluster, so it cannot run on the remaining devices alone."
+        }
+        publish()
+    }
+
+    /// The model ended on its own while clustered: the person is told, and Reload starts it again on the devices that are still here.
+    public func handleModelExited(_ message: String) async {
+        guard snap.role == .host else { return }
+        snap.modelStoppedNotice = "\(message) The cluster is still connected."
+        publish()
     }
 
     public func dismissDisconnectedPeerNotice() {
         snap.disconnectedPeerNotice = nil
+        snap.modelStoppedNotice = nil
         publish()
     }
 
-    /// "Reload on Remaining Devices": re-plans across whatever peers are still active and restarts the model.
+    /// A plan over the guests that are still active, from the stored targets and inputs. Nil when nothing fits or nothing was planned.
+    private func remainingPlan(with inputs: ClusterPlanInputs? = nil) -> ClusterLaunchPlan? {
+        guard let inputs = inputs ?? planInputs else { return nil }
+        let peers = snap.activePeers.filter { hostTargets[$0.nodeId] != nil }
+        guard !peers.isEmpty else { return nil }
+        return try? TensorSplitPlanner.plan(hostSafeGiB: inputs.hostSafeGiB, guests: peers, rpcTargets: peers.compactMap { hostTargets[$0.nodeId] },
+                                            contextSize: inputs.contextSize, modelGiB: inputs.modelGiB, lazyQwen4: inputs.lazyQwen4, fillOrder: inputs.fillOrder)
+    }
+
+    /// "Reload on Remaining Devices": re-plans across whatever peers are still active and restarts the model, always starting it.
+    /// With no guest left it runs on this Mac alone if the model fits here; otherwise it says so rather than trying.
     public func reloadOnRemainingDevices(contextSize: Int, modelGiB: Double, hostSafeGiB: Double, lazyQwen4: Bool = false,
                                          fillOrder: ClusterFillOrder = .proportional) async throws {
         snap.disconnectedPeerNotice = nil
-        guard !snap.activePeers.isEmpty else { await stopHostCluster(); return }
-        let rpcTargets = Array((snap.activePlan?.rpcTargets ?? []).prefix(snap.activePeers.count))
-        let plan = try TensorSplitPlanner.plan(hostSafeGiB: hostSafeGiB, guests: snap.activePeers, rpcTargets: rpcTargets,
-                                               contextSize: contextSize, modelGiB: modelGiB, lazyQwen4: lazyQwen4, fillOrder: fillOrder)
+        snap.modelStoppedNotice = nil
+        let inputs = ClusterPlanInputs(contextSize: contextSize, modelGiB: modelGiB, hostSafeGiB: hostSafeGiB, lazyQwen4: lazyQwen4, fillOrder: fillOrder)
+        planInputs = inputs
+        if snap.activePeers.filter({ hostTargets[$0.nodeId] != nil }).isEmpty {
+            await stopHostCluster()
+            guard Self.fitsAlone(inputs) else { throw BlackTeamError(UnclusterOutcome.needsCluster.message ?? "This model needs the cluster.") }
+            _ = try await runtime.start()
+            return
+        }
+        guard let plan = remainingPlan(with: inputs) else {
+            snap.activePlan = nil; publish()
+            throw BlackTeamError("The devices that are left cannot hold this model. Add a device or choose a smaller model.")
+        }
+        // Whatever is still running (or hanging) on the old plan is stopped, so the start below launches on the new one.
+        try? await runtime.stop(force: true)
         await runtime.setClusterPlan(plan)
         snap.activePlan = plan
         publish()
@@ -458,7 +552,8 @@ public actor ClusterCoordinator {
     /// guests' memory. Nil unless this Mac is hosting a cluster with at least one guest.
     public func tuneCluster() -> TuneCluster? {
         guard snap.role == .host, let plan = snap.activePlan, !plan.rpcTargets.isEmpty else { return nil }
-        let names = snap.activePeers.prefix(plan.rpcTargets.count).map(\.name)
+        let all = Array(snap.activePeers.prefix(plan.rpcTargets.count))
+        let names = plan.participatingGuestIndices.compactMap { $0 < all.count ? all[$0].name : nil }
         let reader = TuneGuestMemory(names: names) { [weak self] in
             guard let self else { throw TuneGuestUnreadable(guest: names.first ?? "a guest", reason: "Instant Cluster has stopped") }
             return try await self.readGuestMemory()
@@ -473,10 +568,13 @@ public actor ClusterCoordinator {
         guard snap.role == .host, let plan = snap.activePlan else {
             throw TuneGuestUnreadable(guest: "a guest", reason: "this Mac is no longer hosting a cluster")
         }
-        let peers = Array(snap.activePeers.prefix(plan.rpcTargets.count))
-        guard peers.count == plan.rpcTargets.count, !peers.isEmpty else {
+        let everyone = Array(snap.activePeers.prefix(plan.rpcTargets.count))
+        guard everyone.count == plan.rpcTargets.count, !everyone.isEmpty else {
             throw TuneGuestUnreadable(guest: "a guest", reason: "it has left the cluster")
         }
+        // A guest on 0% takes no part in the model: it is skipped, not read and not counted as unreadable.
+        let peers = plan.participatingGuestIndices.map { everyone[$0] }
+        if peers.isEmpty { return [] }
         let tunnels = peers.map { hostTunnels[$0.nodeId] }
         let answers: [Result<GuestMemoryReport, GuestMemoryReadError>] = await withTaskGroup(of: (Int, Result<GuestMemoryReport, GuestMemoryReadError>).self) { group in
             for (index, tunnel) in tunnels.enumerated() {

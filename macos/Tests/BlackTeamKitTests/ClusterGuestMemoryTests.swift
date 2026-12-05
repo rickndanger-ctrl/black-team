@@ -203,6 +203,34 @@ final class GuestMemoryTunnelTests: XCTestCase {
         XCTAssertEqual(viaTuner?.count, 2)
     }
 
+    func testAGuestOnZeroPercentTakesNoPartAndIsNeverUnreadable() async throws {
+        let answer = report
+        let b = try await pair(memory: { answer })
+        try await b.host.start()
+        defer { Task { await b.host.stop(); await b.guest.stop() } }
+        // "a" has no tunnel and holds 0%: it must be skipped, not counted as one that did not answer.
+        let trust = try ClusterTrustStore(dataDirectory: URL(fileURLWithPath: makeTemporaryFolder(self)))
+        let coordinator = ClusterCoordinator(trustStore: trust, runtime: FakeClusterRuntime())
+        let plan = ClusterLaunchPlan(rpcTargets: ["127.0.0.1:51000", "127.0.0.1:51001"], tensorSplit: [0, 40, 60], totalPoolGiB: 40, perNodeAllocatedGiB: [0, 8, 12])
+        await coordinator.installHostForTesting(peers: [peer("a", "Idle"), peer("b", "Busy")], plan: plan, tunnels: ["b": b.host])
+        let samples = try await coordinator.readGuestMemory()
+        XCTAssertEqual(samples.map(\.name), ["Busy"])
+        let tuneSource = await coordinator.tuneCluster()
+        let reader = try XCTUnwrap(tuneSource?.guests)
+        XCTAssertEqual(reader.names, ["Busy"])
+        XCTAssertNil(tuneGuestMemoryProblem(.success(samples), names: reader.names, expected: plan.participatingGuestIndices.count))
+    }
+
+    func testEveryGuestOnZeroPercentReadsNothingAndIsNotAProblem() async throws {
+        let trust = try ClusterTrustStore(dataDirectory: URL(fileURLWithPath: makeTemporaryFolder(self)))
+        let coordinator = ClusterCoordinator(trustStore: trust, runtime: FakeClusterRuntime())
+        let plan = ClusterLaunchPlan(rpcTargets: ["127.0.0.1:51000"], tensorSplit: [0, 100], totalPoolGiB: 40, perNodeAllocatedGiB: [0, 8])
+        await coordinator.installHostForTesting(peers: [peer("a", "Idle")], plan: plan, tunnels: [:])
+        let samples = try await coordinator.readGuestMemory()
+        XCTAssertEqual(samples, [])
+        XCTAssertEqual(plan.participatingGuestIndices.count, 0)
+    }
+
     func testOneGuestThatDoesNotAnswerLeavesTheClusterUnreadableByName() async throws {
         let ok = report
         let a = try await pair(memory: { ok }), old = try await pair(memory: nil)

@@ -370,6 +370,8 @@ public actor ModelRuntime {
     private var pendingApproval: StopApproval?
     /// Set by Instant Cluster before a start; nil runs the model alone. `start()` reads it once, when it builds the launch plan.
     private var activeClusterPlan: ClusterLaunchPlan?
+    /// Told when the model process ends on its own (not through `stop`): Instant Cluster uses it to tell the person.
+    private var unexpectedExit: (@Sendable (String) -> Void)?
     private var generation = 0
     private var operationNumber = 0
     private var startTask: (number: Int, task: Task<String, Error>)?
@@ -400,6 +402,12 @@ public actor ModelRuntime {
     /// itself reload a running model; the caller stops and starts the runtime to apply it.
     public func setClusterPlan(_ plan: ClusterLaunchPlan?) {
         activeClusterPlan = plan
+    }
+
+    /// Called with a plain sentence when the model process exits without being stopped by Black Team. Its port is closed by then,
+    /// so a connected harness is refused straight away instead of waiting on a server that is gone.
+    public func setUnexpectedExitHandler(_ handler: (@Sendable (String) -> Void)?) {
+        unexpectedExit = handler
     }
 
     public func status() -> RuntimeStatus {
@@ -759,7 +767,10 @@ public actor ModelRuntime {
             port = nil
             key = nil
             busy = false
-            if !launch.stopped { state = .error; error = launch.error }
+            if !launch.stopped {
+                state = .error; error = launch.error
+                if let message = launch.error { unexpectedExit?(message) }
+            }
         }
     }
 

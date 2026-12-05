@@ -768,7 +768,7 @@ public final class ModelTuner: @unchecked Sendable {
             let runtime = trial(scratchStore, Int(min(120, remaining) * 1000))
             if let cluster, let control = runtime as? ClusterRuntimeControl { await control.setClusterPlan(cluster) }
             attempt = try await measureOwned(runtime, deadline: deadline, promptWords: promptWords ?? options.promptWords,
-                                             guests: cluster.map { (guests, $0.rpcTargets.count) }, report: report)
+                                             guests: cluster.map { (guests, $0.participatingGuestIndices.count) }, report: report)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -789,7 +789,8 @@ public final class ModelTuner: @unchecked Sendable {
             let timings = try await complete(endpoint: endpoint, headers: headers, deadline: deadline, promptWords: promptWords)
             let memory = pid.flatMap { environment.memory($0) } ?? 0
             // Guests are read while the model is still loaded on them.
-            if let guests {
+            // A guest on 0% takes no part: it is neither read nor counted as unreadable.
+            if let guests, guests.expected > 0 {
                 let read: Result<[TuneGuestSample], Error>
                 do { read = .success(try await guests.reader.read()) } catch is CancellationError { throw CancellationError() } catch { read = .failure(error) }
                 result.guests = (try? read.get()) ?? []

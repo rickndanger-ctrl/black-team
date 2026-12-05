@@ -16,10 +16,10 @@ final class ClusterViewModel: ObservableObject {
     @Published var keepAwakeToggle = false
     @Published var autoReclusterToggle = true
     /// Host choice, kept between launches: fill this Mac and GPU guests first, and give CPU-only guests the overflow.
-    @Published var fastFirstToggle = UserDefaults.standard.bool(forKey: ClusterViewModel.fastFirstKey) {
-        didSet { UserDefaults.standard.set(fastFirstToggle, forKey: ClusterViewModel.fastFirstKey) }
+    /// On unless the person turned it off: an unset key means a new install, which gets the default.
+    @Published var fastFirstToggle = ClusterFillPreference.fastFirst() {
+        didSet { UserDefaults.standard.set(fastFirstToggle, forKey: ClusterFillPreference.key) }
     }
-    static let fastFirstKey = "cluster.fillFastMachinesFirst"
     private var fillOrder: ClusterFillOrder { fastFirstToggle ? .fastFirst : .proportional }
     @Published var pairingEntry = ""
     @Published var introduceCode: String?
@@ -125,9 +125,13 @@ final class ClusterViewModel: ObservableObject {
         return targets
     }
 
+    /// "Uncluster & Reload": the model is started again on this Mac alone only if it fits here; otherwise a plain message.
     func stopHosting() async {
         guard let coordinator else { return }
-        await coordinator.stopHostCluster()
+        notice = nil
+        error = nil
+        let outcome = await coordinator.unclusterAndReload()
+        if case .needsCluster = outcome { notice = outcome.message } else if case .failed = outcome { error = outcome.message }
     }
 
     func stopLending() async {
