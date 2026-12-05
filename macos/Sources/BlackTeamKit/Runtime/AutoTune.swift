@@ -111,6 +111,14 @@ public enum AutoTuneDecision: String, Equatable, Sendable {
     case off
 }
 
+/// Whether a failed automatic run says something lasting about the model. A cause outside the model (no free port, a time limit, a
+/// cluster that was slow or had a guest leave) is not remembered, so the next try runs again.
+public func autoTuneFailureIsLasting(_ reason: String?) -> Bool {
+    guard let text = reason?.lowercased(), !text.isEmpty else { return true }
+    let passing = ["local model port", "deadlineexceeded", "timed out", "time limit", "from instant cluster", "busy", "previous model process"]
+    return !passing.contains { text.contains($0) }
+}
+
 /// Whether to tune `model` now, from its stored result, what auto-tuning remembers of it and its fingerprint now. Pure.
 public func autoTuneDecision(model: ModelConfig, entry: TuneEntry?, record: AutoTuneRecord?, now: TuneFingerprint, enabled: Bool = true) -> AutoTuneDecision {
     guard enabled else { return .off }
@@ -120,7 +128,8 @@ public func autoTuneDecision(model: ModelConfig, entry: TuneEntry?, record: Auto
         if tuneStaleReasons(stored, now: now).isEmpty { return .current }
     }
     if let record, tuneStaleReasons(record.fingerprint, now: now).isEmpty {
-        return record.outcome == "failed" ? .failed : .skipped
+        if record.outcome == "failed" { return autoTuneFailureIsLasting(record.reason) ? .failed : .tune }
+        return .skipped
     }
     return .tune
 }
@@ -139,6 +148,12 @@ final class AutoTuneController: @unchecked Sendable {
     private let lock = NSLock()
     private var task: Task<Void, Never>?
     private var quietSince: Double?
+    private var holdOffUntil: Double = 0
+
+    /// After a run that failed for a passing cause: no new automatic run before `until` (uptime seconds), so a cause that stays does not
+    /// stop and start the model over and over.
+    func holdOff(until: Double) { lock.lock(); holdOffUntil = until; lock.unlock() }
+    func isHeldOff(now: Double) -> Bool { lock.lock(); defer { lock.unlock() }; return now < holdOffUntil }
 
     func begin(_ make: () -> Task<Void, Never>) {
         lock.lock(); defer { lock.unlock() }
@@ -176,13 +191,15 @@ extension Backend {
     /// (not by the Backend itself, so tests and the command line never tune by surprise). Every `interval` seconds it looks; a model that has
     /// been loaded with nothing running on it for `settle` seconds is tuned. Ends at `shutdown()`.
     public func startAutoTune(interval: Double = 5, settle: Double = 20) {
+        repairShrunkenTuning()
         autoTune.begin {
             Task { [weak self] in
                 while !Task.isCancelled {
                     try? await Task.sleep(nanoseconds: UInt64(interval * 1_000_000_000))
                     guard let self, !Task.isCancelled, !self.locked({ self.closing }) else { return }
                     let quiet = await self.modelIsQuiet()
-                    if self.autoTune.quiet(quiet, now: ProcessInfo.processInfo.systemUptime) >= settle {
+                    if self.autoTune.quiet(quiet, now: ProcessInfo.processInfo.systemUptime) >= settle,
+                       !self.autoTune.isHeldOff(now: ProcessInfo.processInfo.systemUptime) {
                         if case .started = await self.autoTuneCheck() { _ = self.autoTune.quiet(false, now: 0) }
                     }
                 }
@@ -238,7 +255,8 @@ extension Backend {
             }
         } catch {
             // The model cannot be started as it is set up: remembered, so it is not tried again until something changes.
-            remember(model, outcome: "failed", reason: messageOf(error))
+            if autoTuneFailureIsLasting(messageOf(error)) { remember(model, outcome: "failed", reason: messageOf(error)) }
+            else { autoTune.holdOff(until: ProcessInfo.processInfo.systemUptime + 600) }
             return .nothing(AutoTuneDecision.failed.rawValue)
         }
     }
@@ -251,7 +269,10 @@ extension Backend {
         switch outcome {
         case .done: try? autoTuneStore.remove(keyOf(model))
         case .stopped: if !locked({ closing }) { remember(model, outcome: "skipped", reason: nil) }
-        case .failed(let why): if auto { remember(model, outcome: "failed", reason: why) }
+        case .failed(let why):
+            guard auto else { return }
+            if autoTuneFailureIsLasting(why) { remember(model, outcome: "failed", reason: why) }
+            else { autoTune.holdOff(until: ProcessInfo.processInfo.systemUptime + 600) }
         }
     }
 

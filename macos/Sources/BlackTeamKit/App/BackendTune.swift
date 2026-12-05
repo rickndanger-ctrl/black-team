@@ -70,7 +70,7 @@ public enum OptimizeStart: Equatable, Sendable {
 
 extension Backend {
     func makeTuner() -> ModelTuner {
-        let trial = tuneTrial ?? { scratch, startupMs in ModelRuntime(configStore: scratch, fetch: LocalHTTP.fetch, startupTimeoutMs: startupMs) }
+        let trial = tuneTrial ?? { scratch, startupMs in ModelRuntime(configStore: scratch, fetch: LocalHTTP.fetch, startupTimeoutMs: startupMs, managedClientAddress: false) }
         let lock = engineLock
         return ModelTuner(main: runtime, configStore: configStore, store: tuning, trial: trial, fetch: fetch, environment: tuneEnvironment,
                           isBusy: { [weak self] in self?.isBusy ?? true },
@@ -165,6 +165,19 @@ extension Backend {
         try savedModels.replace(updated)
         if let active = try? configStore.read().model, keyOf(active) == entry.key {
             try configStore.save(["model": ["context": .number(Double(context))]])
+        }
+    }
+
+    /// Repairs what an older auto-tune did: a stored result that shrank a model's context below what a harness needs is removed (so the
+    /// model is tuned again), and the model's own context setting, which that run overwrote, is raised back. Run once when the app starts.
+    func repairShrunkenTuning() {
+        for entry in tuning.discardUnusable() {
+            guard let shrunk = entry.settings?.context, var model = savedModels.find(entry.key), model.context == shrunk else { continue }
+            model.context = tuneRepairedContext
+            try? savedModels.replace(model)
+            if let active = try? configStore.read().model, keyOf(active) == entry.key {
+                try? configStore.save(["model": ["context": .number(Double(tuneRepairedContext))]])
+            }
         }
     }
 

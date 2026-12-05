@@ -176,7 +176,7 @@ public final class Backend: @unchecked Sendable {
             // A found model that is not running is started with the downloaded llama.cpp, or one found on this computer.
             madeInstaller.installedRuntime()?.executable ?? cache.get().runtime
         }, memoryGuard: MemoryGuard(), tuning: tunedLaunch(store: tuningStore))
-        tuneTrial = { scratch, startupMs in ModelRuntime(configStore: scratch, fetch: fetch, startupTimeoutMs: startupMs, launchGuard: localGuard) }
+        tuneTrial = { scratch, startupMs in ModelRuntime(configStore: scratch, fetch: fetch, startupTimeoutMs: startupMs, launchGuard: localGuard, managedClientAddress: false) }
         runtime = backendRuntime
         engine = try customEngine ?? Engine(stateDir: dataFolder, vault: memory, fetch: stream, graph: { cache.get().graph }, cloud: cloud, skills: SkillStore(dataFolder: dataFolder), approvals: routineApprovals)
         self.fetch = fetch
@@ -191,6 +191,7 @@ public final class Backend: @unchecked Sendable {
         self.home = home
         harness = HarnessRuntimeAdapter(backendRuntime)
         lastActivity = now()
+        repairShrunkenTuning()
         // The keeper's record of its upkeep, newest first, so memory housekeeping is visible.
         if let data = FileManager.default.contents(atPath: dataFolder + "/keeper.json"),
            let saved = try? JSONDecoder().decode([KeeperEntry].self, from: data) {

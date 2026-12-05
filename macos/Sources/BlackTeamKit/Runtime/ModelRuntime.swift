@@ -356,6 +356,9 @@ public actor ModelRuntime {
     private let approvalStopTimeoutMs: Int
     /// Applies a stored optimization result (Runtime/Tune.swift) to a model file before it is started; nil starts the model as set up.
     private let tuning: (@Sendable (ModelConfig) -> ModelConfig)?
+    /// False for a test launch (the optimizer's): it takes a free port and a key of its own, never the managed client address,
+    /// which only the real launch may hold.
+    private let managedClientAddress: Bool
 
     private var state = RuntimeState.off
     private var error: String?
@@ -386,8 +389,8 @@ public actor ModelRuntime {
                 startupTimeoutMs: Int = 120_000, pollIntervalMs: Int = 350, stopTimeoutMs: Int = 3000, killTimeoutMs: Int = 1000,
                 launchGuard: (@Sendable () throws -> Void)? = nil,
                 fallbackRuntime: @escaping @Sendable () -> String = { "" }, memoryGuard: MemoryGuard? = nil, approvalStopTimeoutMs: Int = 15_000,
-                tuning: (@Sendable (ModelConfig) -> ModelConfig)? = nil) {
-        self.launchGuard = launchGuard; self.tuning = tuning
+                tuning: (@Sendable (ModelConfig) -> ModelConfig)? = nil, managedClientAddress: Bool = true) {
+        self.launchGuard = launchGuard; self.tuning = tuning; self.managedClientAddress = managedClientAddress
         self.fallbackRuntime = fallbackRuntime; self.memoryGuard = memoryGuard; self.approvalStopTimeoutMs = approvalStopTimeoutMs
         self.configStore = configStore; self.spawn = spawn; self.fetch = fetch; self.reservePort = reservePort
         self.helpProbe = help; self.environment = environment; self.appleSilicon = appleSilicon; self.cores = cores
@@ -567,10 +570,10 @@ public actor ModelRuntime {
             try launchGuard?()
             try checkMemory(for: model)
             let cluster = activeClusterPlan
-            let managedAddress = ProcessInfo.processInfo.environment["BLACK_TEAM_CLUSTER_PORT"] != nil
-                || ProcessInfo.processInfo.environment["BLACK_TEAM_CLUSTER_KEY_FILE"] != nil
+            let managedAddress = managedClientAddress && (ProcessInfo.processInfo.environment["BLACK_TEAM_CLUSTER_PORT"] != nil
+                || ProcessInfo.processInfo.environment["BLACK_TEAM_CLUSTER_KEY_FILE"] != nil)
             let architecture = (cluster != nil || managedAddress) ? ((try? describeModel(model.file).architecture) ?? "") : ""
-            let client = try clusterClientAccess(arch: architecture, plan: cluster)
+            let client = managedClientAddress ? try clusterClientAccess(arch: architecture, plan: cluster) : nil
             let chosenPort: Int
             if let client {
                 chosenPort = try await reserveLoopbackPort(preferredPort: client.port)

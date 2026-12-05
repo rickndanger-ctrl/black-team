@@ -16,7 +16,7 @@ private let GiB = 1024 * 1024 * 1024
 
 // MARK: Settings and results
 
-/// The launch settings the tuner chooses between. `gpuLayers` 0 means "the build's own choice" (every layer on Apple silicon, none elsewhere).
+/// The launch settings the tuner chooses between. `gpuLayers` is what the test launch really used (999: every layer; 0: none).
 public struct TuneSettings: Codable, Equatable, Sendable {
     public var threads: Int
     public var context: Int
@@ -176,8 +176,26 @@ public final class TuningStore: @unchecked Sendable {
         return document.models
     }
 
-    public func all() -> [String: TuneEntry] { lock.lock(); defer { lock.unlock() }; return load() }
-    public func entry(_ key: String) -> TuneEntry? { lock.lock(); defer { lock.unlock() }; return load()[key] }
+    /// Whether a stored tuned result may be used: one that shrank the context below what a harness needs (an older bug) is not.
+    static func usable(_ entry: TuneEntry) -> Bool {
+        guard entry.kind == "tuned", let settings = entry.settings else { return true }
+        return settings.context >= tuneHarnessContext
+    }
+
+    public func all() -> [String: TuneEntry] { lock.lock(); defer { lock.unlock() }; return load().filter { Self.usable($0.value) } }
+
+    /// Removes the stored results that are not usable (see `usable`) and returns them, so the model can be tuned again.
+    @discardableResult
+    public func discardUnusable() -> [TuneEntry] {
+        lock.lock(); defer { lock.unlock() }
+        let models = load()
+        let bad = models.values.filter { !Self.usable($0) }
+        guard !bad.isEmpty else { return [] }
+        try? write(models.filter { Self.usable($0.value) })
+        return Array(bad)
+    }
+
+    public func entry(_ key: String) -> TuneEntry? { lock.lock(); defer { lock.unlock() }; return load()[key].flatMap { Self.usable($0) ? $0 : nil } }
 
     public func save(_ entry: TuneEntry) throws {
         lock.lock(); defer { lock.unlock() }
@@ -276,7 +294,10 @@ func tuneDraftUsable(_ draft: String, support: LlamaSupport) -> Bool {
 
 /// The settings a launch uses today, with `context` filled in: the first thing the tuner measures.
 public func tuneBaseline(model: ModelConfig, support: LlamaSupport, hardware: TuneHardware, context: Int) -> TuneSettings {
-    TuneSettings(threads: max(1, hardware.cores), context: context, gpuLayers: 0,
+    // What the launch really uses: the person's own layer count, else every layer on Apple silicon (`planLaunch`), else none.
+    // 0 is never stored for a launch that used 999.
+    let layers = model.gpuLayers > 0 ? model.gpuLayers : (hardware.appleSilicon && !support.gpuLayers.isEmpty ? 999 : 0)
+    return TuneSettings(threads: max(1, hardware.cores), context: context, gpuLayers: layers,
                  draft: tuneDraftUsable(model.draft, support: support) && CoreFS.exists(model.draft))
 }
 
@@ -378,14 +399,25 @@ public func tuneBatchRejection(speed: TuneSpeed?, failure: String?, guests: [Tun
     return nil
 }
 
+/// The smallest context a tuned model may be left with: the largest harness's first request (about 8,600 tokens) and room to work.
+public let tuneHarnessContext = 16384
+/// The context a model gets back when a bad result had shrunk it and the person's own setting is not known.
+public let tuneRepairedContext = 32768
+
 /// The standard context sizes to try, largest first: capped by the model's training length, and by a first guess of the memory they
 /// need (about 1 GiB per 8,192 tokens with the eight-bit cache), so the first launch is not hopeless. Never empty.
-public func tuneContextSteps(training: Int?, modelBytes: Int, available: Int) -> [Int] {
+/// `minimum` is the context the person set or a harness needs, whichever is more: no step is below it (capped by the training length),
+/// so tuning never shrinks a context. A `cluster` launch spreads the memory over the guests, so the host's own memory says nothing:
+/// only the minimum is tried.
+public func tuneContextSteps(training: Int?, modelBytes: Int, available: Int, minimum: Int = 0, cluster: Bool = false) -> [Int] {
     let standard = [65536, 32768, 16384, 8192]
     let cap = training.map { $0 >= 512 ? $0 : 65536 } ?? 65536
     if cap < 8192 { return [max(512, cap)] }
+    let floor = min(max(0, minimum), cap)
+    if cluster && floor > 0 { return [floor] }
     let room = max(GiB, available - modelBytes - 2 * GiB)
-    let fitting = standard.filter { $0 <= cap && ($0 / 8192) * GiB <= room }
+    var fitting = standard.filter { $0 <= cap && $0 >= floor && ($0 / 8192) * GiB <= room }
+    if floor > 0 && !fitting.contains(floor) { fitting.append(floor) }
     return fitting.isEmpty ? [8192] : fitting
 }
 
@@ -478,6 +510,10 @@ public struct TuneOptions: Sendable {
     /// The batch test of a cluster launch: a long read (~9,750 tokens), its own launch limit and time budget.
     public var batchPromptWords = 7500
     public var maxBatchLaunches = 6
+    /// A cluster launch loads lazily over the network (a few minutes the first time): its test launches get this much time, and
+    /// each may wait this long for the model to start. Thread counts are not tried on a cluster (see `search`).
+    public var clusterBudgetSeconds: Double = 900
+    public var clusterStartupSeconds: Double = 300
     public var batchBudgetSeconds: Double = 1200
     /// A batch pair may cost at most this much writing speed against the usual defaults (10%).
     public var maximumBatchGenerationLoss = 0.10
@@ -549,7 +585,7 @@ public final class ModelTuner: @unchecked Sendable {
         try preflight?()
 
         let started = environment.uptime()
-        let deadline = started + options.budgetSeconds
+        let deadline = started + (cluster == nil ? options.budgetSeconds : options.clusterBudgetSeconds)
         let wasRunning = before.state == .ready || before.state == .starting
         let probe = environment.help, executable = model.runtime
         let help = await Task.detached { probe(executable) }.value
@@ -597,7 +633,9 @@ public final class ModelTuner: @unchecked Sendable {
         var best: (settings: TuneSettings, speed: TuneSpeed)?
         var fallback: (settings: TuneSettings, speed: TuneSpeed)?
         var lastFailure = ""
-        for context in tuneContextSteps(training: training, modelBytes: modelBytes, available: hardware.memoryAvailable) {
+        let steps = tuneContextSteps(training: training, modelBytes: modelBytes, available: hardware.memoryAvailable,
+                                     minimum: max(model.context, tuneHarnessContext), cluster: cluster != nil)
+        for context in steps {
             try Task.checkCancellation()
             guard canLaunch(launches, deadline) else { break }
             let settings = tuneBaseline(model: model, support: support, hardware: hardware, context: context)
@@ -627,6 +665,8 @@ public final class ModelTuner: @unchecked Sendable {
         for change in tuneCandidates(base: chosen.settings, support: support, hardware: hardware, layers: layers) {
             try Task.checkCancellation()
             guard canLaunch(launches, deadline) else { break }
+            // The host's threads hardly matter when the guests do the work, and every trial is a slow lazy load: not tried on a cluster.
+            if cluster != nil, case .threads = change { continue }
             let settings = change.applied(to: chosen.settings)
             if settings == chosen.settings { continue }
             launches += 1
@@ -684,13 +724,11 @@ public final class ModelTuner: @unchecked Sendable {
         func canLaunchBatch() -> Bool {
             launches < options.maxBatchLaunches && deadline - environment.uptime() >= options.minimumLaunchSeconds
         }
-        // The long read needs room in the context for itself and the answer.
+        // The long read needs room in the context for itself and the answer: when the context is smaller, the batch tests use a larger
+        // one of their own (the saved context does not change).
         let needed = Int(Double(options.batchPromptWords) * 1.3) + options.generateTokens + 512
-        guard base.context >= needed else {
-            tried.append(TuneTrial(label: "batch sizes", promptTokensPerSecond: nil, generationTokensPerSecond: nil,
-                                   note: "The context is too small for the long read test."))
-            return (nil, tried, 0)
-        }
+        var base = base
+        if base.context < needed { base.context = [16384, 32768, 65536].first { $0 >= needed } ?? 65536 }
         var usual = base
         usual.batch = nil; usual.ubatch = nil
         guard canLaunchBatch() else { return (nil, tried, 0) }
@@ -765,7 +803,8 @@ public final class ModelTuner: @unchecked Sendable {
             let scratchStore = try ConfigStore(stateDir: scratch, defaultWorkspace: workspace, cloud: configStore.cloud)
             try scratchStore.save(Config(model: tuned, workspace: workspace))
             let remaining = max(1, deadline - environment.uptime())
-            let runtime = trial(scratchStore, Int(min(120, remaining) * 1000))
+            let startup = cluster == nil ? 120 : options.clusterStartupSeconds
+            let runtime = trial(scratchStore, Int(min(startup, remaining) * 1000))
             if let cluster, let control = runtime as? ClusterRuntimeControl { await control.setClusterPlan(cluster) }
             attempt = try await measureOwned(runtime, deadline: deadline, promptWords: promptWords ?? options.promptWords,
                                              guests: cluster.map { (guests, $0.participatingGuestIndices.count) }, report: report)
