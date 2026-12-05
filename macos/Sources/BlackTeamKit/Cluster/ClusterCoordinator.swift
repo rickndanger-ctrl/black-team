@@ -232,7 +232,14 @@ public actor ClusterCoordinator {
         let process = GuestRPCProcess(executable: rpcExecutable, port: rpcPort)
         try await process.start()
 
-        let tunnel = GuestRPCTunnel(port: 0, trustStore: trustStore, backendPort: rpcPort)
+        let leasedBytes = Int(lendGiB * 1024 * 1024 * 1024)
+        let pid = await process.currentPID()
+        // The same numbers `runGuestWatchdog` uses, handed only to the paired host that asks over the authenticated control channel.
+        let tunnel = GuestRPCTunnel(port: 0, trustStore: trustStore, backendPort: rpcPort, memoryReport: {
+            let info = SystemInfo.memoryInfo()
+            let rss = pid.flatMap { SystemInfo.processMemory(Int($0))?.resident } ?? 0
+            return GuestMemoryReport(totalBytes: info.total, availableBytes: info.available, rpcServerRSS: rss, leasedBytes: leasedBytes)
+        })
         do { try await tunnel.start() }
         catch { await process.stop(); throw error }
         let tlsPort = await tunnel.listeningPort
@@ -247,8 +254,6 @@ public actor ClusterCoordinator {
 
         guestProcess = process
         guestTunnel = tunnel
-        let leasedBytes = Int(lendGiB * 1024 * 1024 * 1024)
-        let pid = await process.currentPID()
         guestWatchdogTask = Task { [weak self] in await self?.runGuestWatchdog(pid: pid, leasedBytes: leasedBytes) }
     }
 
@@ -461,20 +466,46 @@ public actor ClusterCoordinator {
         return TuneCluster(plan: plan, guests: reader)
     }
 
-    /// Each active guest's memory, for the batch test. A guest's free memory and RPC worker size are read on that Mac, by
-    /// `runGuestWatchdog` (`SystemInfo.memoryInfo`, `SystemInfo.processMemory`) feeding `GuestMemoryWatchdog` and `SafeLendCalculator`;
-    /// the host only learns what a guest advertises when it starts lending (its total and what it lends, `ClusterPeer`), not its free
-    /// memory now. So a guest's memory cannot be read from here: this throws for the first guest, and the tuner keeps to the default
-    /// batch pair. A guest that has left the cluster is reported the same way.
-    public func readGuestMemory() throws -> [TuneGuestSample] {
+    /// Each active guest's memory, for the batch test: asked of every guest at once over its paired, authenticated control channel
+    /// (`HostRPCTunnel.requestGuestMemory`), each answering with what its own watchdog measures. A guest that does not answer in time (an
+    /// older version, asleep, slow) or has left the cluster makes this throw for that guest, and the tuner keeps to the default batch pair.
+    public func readGuestMemory(timeout: TimeInterval = 2) async throws -> [TuneGuestSample] {
         guard snap.role == .host, let plan = snap.activePlan else {
             throw TuneGuestUnreadable(guest: "a guest", reason: "this Mac is no longer hosting a cluster")
         }
         let peers = Array(snap.activePeers.prefix(plan.rpcTargets.count))
-        guard peers.count == plan.rpcTargets.count, let first = peers.first else {
+        guard peers.count == plan.rpcTargets.count, !peers.isEmpty else {
             throw TuneGuestUnreadable(guest: "a guest", reason: "it has left the cluster")
         }
-        throw TuneGuestUnreadable(guest: first.name, reason: "it does not report its free memory to this Mac")
+        let tunnels = peers.map { hostTunnels[$0.nodeId] }
+        let answers: [Result<GuestMemoryReport, GuestMemoryReadError>] = await withTaskGroup(of: (Int, Result<GuestMemoryReport, GuestMemoryReadError>).self) { group in
+            for (index, tunnel) in tunnels.enumerated() {
+                group.addTask {
+                    guard let tunnel else { return (index, .failure(.notConnected)) }
+                    do { return (index, .success(try await tunnel.requestGuestMemory(timeout: timeout))) }
+                    catch { return (index, .failure((error as? GuestMemoryReadError) ?? .refused)) }
+                }
+            }
+            var ordered = [Result<GuestMemoryReport, GuestMemoryReadError>](repeating: .failure(.notConnected), count: tunnels.count)
+            for await (index, result) in group { ordered[index] = result }
+            return ordered
+        }
+        var samples: [TuneGuestSample] = []
+        for (peer, answer) in zip(peers, answers) {
+            switch answer {
+            case .failure(let error): throw TuneGuestUnreadable(guest: peer.name, reason: error.reason)
+            case .success(let report):
+                samples.append(TuneGuestSample(name: peer.name, totalBytes: report.totalBytes, availableBytes: report.availableBytes,
+                                               rpcServerRSS: report.rpcServerRSS, leasedBytes: report.leasedBytes))
+            }
+        }
+        return samples
+    }
+
+    /// For tests: stands in for the live tunnels that `confirmAndStartHostCluster` opens, so the reader can be exercised without a model.
+    func installHostForTesting(peers: [ClusterPeer], plan: ClusterLaunchPlan, tunnels: [String: HostRPCTunnel]) {
+        snap.role = .host; snap.activePeers = peers; snap.activePlan = plan
+        hostTunnels = tunnels
     }
 
     // MARK: Guest health

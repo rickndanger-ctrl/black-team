@@ -219,7 +219,7 @@ final class ClusterTuneWiringTests: XCTestCase {
 
     // MARK: Instant Cluster's side
 
-    func testInstantClusterGivesItsPlanAndAReaderThatReportsTheGuestsMemoryAsUnreadable() async throws {
+    func testInstantClusterGivesItsPlanAndAReaderThatReportsAGuestWithNoLinkAsUnreadable() async throws {
         let trust = try ClusterTrustStore(dataDirectory: URL(fileURLWithPath: makeTemporaryFolder(self)))
         let coordinator = ClusterCoordinator(trustStore: trust, runtime: FakeClusterRuntime())
         let none = await coordinator.tuneCluster()
@@ -236,7 +236,7 @@ final class ClusterTuneWiringTests: XCTestCase {
         let read: Result<[TuneGuestSample], Error>
         do { read = .success(try await cluster.guests.read()) } catch { read = .failure(error) }
         XCTAssertEqual(tuneGuestMemoryProblem(read, names: cluster.guests.names, expected: 1),
-                       "Guest memory could not be read on Mini (it does not report its free memory to this Mac); only the default 128/64 was tried.")
+                       "Guest memory could not be read on Mini (it is not connected); only the default 128/64 was tried.")
 
         await coordinator.stopHostCluster()
         let stopped = await coordinator.tuneCluster()

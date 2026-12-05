@@ -48,7 +48,7 @@ class InstallerTests(unittest.TestCase):
                 entry.external_attr = (stat.S_IFREG | (0o755 if name == 'electron' else 0o644)) << 16
                 archive.writestr(entry, data)
         for name in ('scripts/agent-runner.py', 'scripts/hermes-abilities.py', 'scripts/cluster-guest.cjs',
-                     'scripts/cluster-guest-pair.cjs', 'scripts/cluster-guest-transport.cjs', 'scripts/cluster-guest-unit.service',
+                     'scripts/cluster-guest-pair.cjs', 'scripts/cluster-guest-transport.cjs', 'scripts/cluster-guest-memory.cjs', 'scripts/cluster-guest-unit.service',
                      'plugins/companion-tools/__init__.py', 'plugins/companion-tools/plugin.yaml'):
             target=self.project/name
             target.parent.mkdir(parents=True,exist_ok=True)
@@ -277,7 +277,7 @@ class InstallerTests(unittest.TestCase):
         self.assertFalse(any('/lib/' in name for name in manifest))
         self.assertTrue(os.access(payload / 'resources/app/bin/black-team', os.X_OK))
         for name in ('scripts/agent-runner.py', 'scripts/hermes-abilities.py', 'scripts/cluster-guest.cjs',
-                     'scripts/cluster-guest-pair.cjs', 'scripts/cluster-guest-transport.cjs', 'scripts/cluster-guest-unit.service',
+                     'scripts/cluster-guest-pair.cjs', 'scripts/cluster-guest-transport.cjs', 'scripts/cluster-guest-memory.cjs', 'scripts/cluster-guest-unit.service',
                      'plugins/companion-tools/__init__.py', 'plugins/companion-tools/plugin.yaml'):
             self.assertIn('resources/app/'+name,manifest)
         self.assertFalse(any('node_modules' in name or 'personal-config' in name for name in manifest))
