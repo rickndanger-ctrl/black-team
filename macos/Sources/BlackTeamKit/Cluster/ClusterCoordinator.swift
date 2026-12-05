@@ -447,6 +447,36 @@ public actor ClusterCoordinator {
         _ = try await runtime.start()
     }
 
+    // MARK: Tuning
+
+    /// The host cluster as the optimizer needs it (Runtime/Tune.swift, App/BackendTune.swift): the active plan and a reader of the
+    /// guests' memory. Nil unless this Mac is hosting a cluster with at least one guest.
+    public func tuneCluster() -> TuneCluster? {
+        guard snap.role == .host, let plan = snap.activePlan, !plan.rpcTargets.isEmpty else { return nil }
+        let names = snap.activePeers.prefix(plan.rpcTargets.count).map(\.name)
+        let reader = TuneGuestMemory(names: names) { [weak self] in
+            guard let self else { throw TuneGuestUnreadable(guest: names.first ?? "a guest", reason: "Instant Cluster has stopped") }
+            return try await self.readGuestMemory()
+        }
+        return TuneCluster(plan: plan, guests: reader)
+    }
+
+    /// Each active guest's memory, for the batch test. A guest's free memory and RPC worker size are read on that Mac, by
+    /// `runGuestWatchdog` (`SystemInfo.memoryInfo`, `SystemInfo.processMemory`) feeding `GuestMemoryWatchdog` and `SafeLendCalculator`;
+    /// the host only learns what a guest advertises when it starts lending (its total and what it lends, `ClusterPeer`), not its free
+    /// memory now. So a guest's memory cannot be read from here: this throws for the first guest, and the tuner keeps to the default
+    /// batch pair. A guest that has left the cluster is reported the same way.
+    public func readGuestMemory() throws -> [TuneGuestSample] {
+        guard snap.role == .host, let plan = snap.activePlan else {
+            throw TuneGuestUnreadable(guest: "a guest", reason: "this Mac is no longer hosting a cluster")
+        }
+        let peers = Array(snap.activePeers.prefix(plan.rpcTargets.count))
+        guard peers.count == plan.rpcTargets.count, let first = peers.first else {
+            throw TuneGuestUnreadable(guest: "a guest", reason: "it has left the cluster")
+        }
+        throw TuneGuestUnreadable(guest: first.name, reason: "it does not report its free memory to this Mac")
+    }
+
     // MARK: Guest health
 
     public func updateGuestHealth(_ health: GuestMemoryHealth) {

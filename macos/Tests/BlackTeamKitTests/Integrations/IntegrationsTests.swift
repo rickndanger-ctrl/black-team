@@ -163,7 +163,7 @@ final class PresetsTests: XCTestCase {
     func testEveryPresetBuildsAndFilesArePrivate() throws {
         let state = makeTemporaryFolder(self)
         let values = PresetValues(endpoint: "http://127.0.0.1:1234/v1", model: "m", key: "k", context: 8192, name: "M")
-        for item in PRESETS { _ = try applyPreset(item.id, values, stateDir: state) }
+        for item in PRESETS { _ = try applyPreset(item.id, values, stateDir: state, configHome: state + "/config") }
         XCTAssertEqual(PRESETS.map(\.command), ["claude", "codex", "pi", "opencode", "dsh", "aider"])
         let claude = try applyPreset("claude", values, stateDir: state)
         XCTAssertEqual(claude.env["ANTHROPIC_BASE_URL"], "http://127.0.0.1:1234")
@@ -173,22 +173,22 @@ final class PresetsTests: XCTestCase {
         XCTAssertEqual(claude.env["API_TIMEOUT_MS"], "21600000")
         XCTAssertEqual(claude.env["CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS"], "21600000")
         // Every preset launches lean: no personal instruction files, memory, plugins, skills, MCP servers or web search.
-        XCTAssertEqual(claude.args, ["--bare", "--strict-mcp-config"])
-        for name in ["CLAUDE_CODE_DISABLE_CLAUDE_MDS", "CLAUDE_CODE_DISABLE_AUTO_MEMORY", "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL"] {
+        XCTAssertEqual(claude.args, ["--tools", "Bash,Edit,Read,Write", "--strict-mcp-config"])
+        for name in ["CLAUDE_CODE_DISABLE_AUTO_MEMORY", "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL"] {
             XCTAssertEqual(claude.env[name], "1", name)
         }
         XCTAssertEqual(claude.env["ENABLE_CLAUDEAI_MCP_SERVERS"], "false")
         let codex = try applyPreset("codex", values, stateDir: state)
         XCTAssertEqual(codex.env["CODEX_HOME"], state + "/harnesses/codex")
         XCTAssertEqual(mode(state + "/harnesses/codex"), 0o700)
-        for pair in ["web_search=\"disabled\"", "project_doc_max_bytes=0", "skills.include_instructions=false", "features.plugins=false",
+        for pair in ["web_search=\"disabled\"", "skills.include_instructions=false", "features.plugins=false",
                      "features.apps=false", "features.multi_agent=false", "features.memories=false", "features.hooks=false",
                      "analytics.enabled=false", "check_for_update_on_startup=false"] {
             XCTAssertTrue(codex.args.contains(pair), pair)
         }
         XCTAssertEqual(Set(codex.args.enumerated().filter { $0.offset % 2 == 0 }.map(\.element)), ["-c"])
         let pi = try applyPreset("pi", values, stateDir: state)
-        XCTAssertEqual(pi.args, ["--provider", "black-team", "--model", "m", "--no-context-files", "--no-skills", "--no-extensions", "--no-prompt-templates"])
+        XCTAssertEqual(pi.args, ["--provider", "black-team", "--model", "m", "--no-skills", "--no-extensions", "--no-prompt-templates"])
         let aider = try applyPreset("aider", values, stateDir: state)
         XCTAssertEqual(aider.args, ["--openai-api-base", "http://127.0.0.1:1234/v1", "--model", "openai/m",
                                     "--config", state + "/harnesses/aider/aider.conf.yml", "--map-tokens", "0", "--no-detect-urls",
@@ -217,7 +217,7 @@ final class PresetsTests: XCTestCase {
         #endif
         XCTAssertTrue(script.contains("opening the default browser"))
         XCTAssertTrue(launchScript(workspace: "/tmp/w", environment: [:], executable: "/x/pi", args: []).contains("\nexec '/x/pi'"))
-        let opencodeEnv = try applyPreset("opencode", values, stateDir: state).env
+        let opencodeEnv = try applyPreset("opencode", values, stateDir: state, configHome: state + "/config").env
         let opencode = try JSONValue.parse(opencodeEnv["OPENCODE_CONFIG_CONTENT"]!)
         XCTAssertEqual(opencode["model"], "black-team/m")
         XCTAssertEqual(opencode["small_model"], "black-team/m")
@@ -226,7 +226,7 @@ final class PresetsTests: XCTestCase {
         XCTAssertEqual(opencode["autoupdate"], false)
         XCTAssertEqual(opencode["tools"]?["webfetch"], false)
         XCTAssertNil(opencode["tools"]?["bash"])
-        for name in ["OPENCODE_DISABLE_CLAUDE_CODE", "OPENCODE_DISABLE_EXTERNAL_SKILLS", "OPENCODE_DISABLE_PROJECT_CONFIG",
+        for name in ["OPENCODE_DISABLE_CLAUDE_CODE", "OPENCODE_DISABLE_EXTERNAL_SKILLS",
                      "OPENCODE_DISABLE_AUTOUPDATE", "OPENCODE_DISABLE_MODELS_FETCH", "OPENCODE_DISABLE_DEFAULT_PLUGINS", "OPENCODE_PURE"] {
             XCTAssertEqual(opencodeEnv[name], "1", name)
         }

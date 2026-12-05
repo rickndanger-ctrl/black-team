@@ -77,6 +77,19 @@ extension Backend {
                           preflight: { if let refusal = lock.refusalForLocalModel() { throw BlackTeamError(refusal) } })
     }
 
+    /// Tells the optimizer how to find the Instant Cluster the model in use launches with (the app passes its `ClusterCoordinator`'s
+    /// `tuneCluster()`). While it returns a plan with guests, optimizing that model tunes cluster launches and their batch sizes,
+    /// reading the guests' memory with the reader it gives. Nil, or a nil answer: models are tuned to run alone.
+    public func setTuneCluster(_ source: (@Sendable () async -> TuneCluster?)?) { locked { tuneClusterSource = source } }
+
+    /// The cluster to tune `model` with: only the model in use launches with Instant Cluster's plan, and only a plan with guests.
+    func tuneCluster(for model: ModelConfig) async -> TuneCluster? {
+        guard model.source == "gguf", let source = locked({ tuneClusterSource }),
+              let active = try? configStore.read().model, keyOf(active) == keyOf(model) else { return nil }
+        guard let cluster = await source(), !cluster.plan.rpcTargets.isEmpty else { return nil }
+        return cluster
+    }
+
     /// Starts optimizing a saved model in the background and returns at once; read `optimizeStatus()` for how it goes.
     /// A model file Black Team starts itself is tuned (this stops the model for a few minutes and starts it again afterwards if it was
     /// running); a model on a server somebody else runs is only measured; a cloud model throws. Returns `.skipped("busy")` while a
@@ -95,6 +108,8 @@ extension Backend {
         guard tuneState.begin(key: key, name: model.name, server: server, budget: TuneOptions().budgetSeconds, auto: auto) else { return .skipped("busy") }
         do { try claimSetup() } catch { tuneState.abandon(); return .skipped("busy") }
         let state = tuneState, tuner = makeTuner()
+        // Manual and automatic runs alike: a model in use on a cluster is tuned as a cluster launch.
+        let cluster = server ? nil : await tuneCluster(for: model)
         let task = Task { [self] in
             defer { releaseSetup(); changed() }
             do {
@@ -102,7 +117,8 @@ extension Backend {
                 if server {
                     entry = try await tuner.measureServer(model, report: { state.report($0) })
                 } else {
-                    entry = try await tuner.optimize(model, report: { state.report($0) }, apply: { [self] entry in try applyTunedContext(entry, to: model) })
+                    entry = try await tuner.optimize(model, cluster: cluster?.plan, guests: cluster?.guests, report: { state.report($0) },
+                                                     apply: { [self] entry in try applyTunedContext(entry, to: model) })
                 }
                 state.finish(error: nil, summary: entry.summary(draftFile: model.draft))
                 autoTuneFinished(model, auto: auto, outcome: .done)

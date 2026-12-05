@@ -209,6 +209,8 @@ public final class AppModel: ObservableObject {
         let discovery = ClusterDiscovery()
         let coordinator = ClusterCoordinator(trustStore: trustStore, discovery: discovery, runtime: runtime, liveMode: true)
         cluster.attach(coordinator, discovery: discovery)
+        // Optimizing the model in use while hosting tunes the cluster launch, batch sizes included.
+        backend.setTuneCluster { await coordinator.tuneCluster() }
         loops.append(Task { [weak self] in await self?.cluster.startBrowsing() })
     }
 

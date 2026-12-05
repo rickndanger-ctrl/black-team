@@ -311,6 +311,49 @@ public struct TuneGuestSample: Equatable, Sendable {
     }
 }
 
+/// The batch pair a cluster launch uses today, and the only one tried when the guests' memory cannot be read.
+public let tuneDefaultClusterBatch = LaunchBatch(batch: 128, ubatch: 64)
+
+/// A cluster guest whose memory could not be read: it did not answer, or nothing reports its memory to this computer.
+public struct TuneGuestUnreadable: Error, Equatable, Sendable {
+    public var guest: String
+    public var reason: String
+    public init(guest: String, reason: String) { self.guest = guest; self.reason = reason }
+}
+
+/// How the batch test reads the cluster guests' memory while a test launch is loaded on them.
+public struct TuneGuestMemory: Sendable {
+    /// The guests by name, in the order of the plan's RPC targets. Empty: only the count of targets is checked.
+    public var names: [String]
+    public var read: @Sendable () async throws -> [TuneGuestSample]
+    public init(names: [String] = [], read: @escaping @Sendable () async throws -> [TuneGuestSample]) { self.names = names; self.read = read }
+}
+
+/// A cluster launch as the tuner gets it: the plan every test launch uses, and how its guests' memory is read.
+public struct TuneCluster: Sendable {
+    public var plan: ClusterLaunchPlan
+    public var guests: TuneGuestMemory
+    public init(plan: ClusterLaunchPlan, guests: TuneGuestMemory) { self.plan = plan; self.guests = guests }
+}
+
+/// Nil when every guest's memory was read; otherwise the note kept in the tuning record. A guest counts as unreadable when the read
+/// throws, returns nothing, or leaves it out (by name when the names are known, else by count against `expected`).
+public func tuneGuestMemoryProblem(_ read: Result<[TuneGuestSample], Error>, names: [String], expected: Int) -> String? {
+    func note(_ guest: String, _ why: String? = nil) -> String {
+        "Guest memory could not be read on \(guest)\(why.map { " (\($0))" } ?? ""); only the default \(tuneDefaultClusterBatch.label) was tried."
+    }
+    switch read {
+    case .failure(let error):
+        if let unreadable = error as? TuneGuestUnreadable { return note(unreadable.guest, unreadable.reason) }
+        return note(names.first ?? "a guest", messageOf(error))
+    case .success(let samples):
+        if samples.isEmpty { return note(names.isEmpty ? "any guest" : names.joined(separator: ", ")) }
+        if let missing = names.first(where: { name in !samples.contains { $0.name == name } }) { return note(missing) }
+        if samples.count < max(expected, names.count) { return note("a guest") }
+        return nil
+    }
+}
+
 /// Why a batch pair cannot be used, or nil when it is safe and keeps writing speed within `maximumGenerationLoss` of the baseline.
 /// Order: it did not start; a guest's memory watchdog tripped; a guest fell under its safe lending margin; writing got slower.
 public func tuneBatchRejection(speed: TuneSpeed?, failure: String?, guests: [TuneGuestSample], baseline: TuneSpeed,
@@ -448,14 +491,15 @@ public struct TuneEnvironment: Sendable {
     public var memory: @Sendable (Int) -> Int?
     public var uptime: @Sendable () -> Double
     public var now: @Sendable () -> Date
-    /// The cluster guests' memory while a test launch is loaded. Empty: no guest is checked.
-    public var guests: @Sendable () async -> [TuneGuestSample]
+    /// The cluster guests' memory while a test launch is loaded, when `optimize` is not given a reader of its own. Empty or throwing:
+    /// the memory could not be read, so only the default batch pair is tried.
+    public var guests: @Sendable () async throws -> [TuneGuestSample]
     public init(help: @escaping @Sendable (String) -> String = { readHelpText($0) },
                 hardware: @escaping @Sendable () -> TuneHardware = { TuneHardware.current() },
                 memory: @escaping @Sendable (Int) -> Int? = { pid in SystemInfo.processMemory(pid).map { $0.resident + $0.swapped } },
                 uptime: @escaping @Sendable () -> Double = { ProcessInfo.processInfo.systemUptime },
                 now: @escaping @Sendable () -> Date = { Date() },
-                guests: @escaping @Sendable () async -> [TuneGuestSample] = { [] }) {
+                guests: @escaping @Sendable () async throws -> [TuneGuestSample] = { [] }) {
         self.help = help; self.hardware = hardware; self.memory = memory; self.uptime = uptime; self.now = now; self.guests = guests
     }
 }
@@ -482,15 +526,17 @@ public final class ModelTuner: @unchecked Sendable {
         self.environment = environment; self.options = options; self.isBusy = isBusy; self.preflight = preflight
     }
 
-    private struct Attempt { var speed: TuneSpeed?; var failure: String?; var guests: [TuneGuestSample] = [] }
+    /// `guestProblem`: why the guests' memory could not be read during this launch (see `tuneGuestMemoryProblem`).
+    private struct Attempt { var speed: TuneSpeed?; var failure: String?; var guests: [TuneGuestSample] = []; var guestProblem: String? }
 
     // MARK: Model files
 
     /// Tries settings for a model file Black Team starts itself, and stores the fastest. Throws `TuneSkipped("busy")` while a conversation
     /// runs; `CancellationError` when cancelled. Either way the model is left as it was found (stopped, or running again).
-    /// With a `cluster` plan every test launch is a cluster launch, and batch sizes are tried as well (see `searchBatch`).
+    /// With a `cluster` plan every test launch is a cluster launch, and batch sizes are tried as well (see `searchBatch`); `guests` reads
+    /// the guests' memory for that test (nil: the environment's `guests`).
     @discardableResult
-    public func optimize(_ model: ModelConfig, cluster: ClusterLaunchPlan? = nil, report: @escaping TuneReport = { _ in },
+    public func optimize(_ model: ModelConfig, cluster: ClusterLaunchPlan? = nil, guests: TuneGuestMemory? = nil, report: @escaping TuneReport = { _ in },
                          apply: (@Sendable (TuneEntry) throws -> Void)? = nil) async throws -> TuneEntry {
         guard model.source == "gguf" else {
             throw BlackTeamError(model.source == "cloud" ? "A cloud model runs at its service, so there is nothing to optimize on \(Place.this)."
@@ -519,8 +565,9 @@ public final class ModelTuner: @unchecked Sendable {
                 report("Stopping the model for a moment\u{2026}")
                 try await main.stop(force: false)
             }
+            let reader = guests ?? TuneGuestMemory(read: environment.guests)
             entry = try await search(model, support: support, hardware: hardware, layers: described?.layers, training: described?.trainingContext,
-                                     modelBytes: modelBytes, deadline: deadline, cluster: cluster, report: report)
+                                     modelBytes: modelBytes, deadline: deadline, cluster: cluster, guests: reader, report: report)
             if let found = entry {
                 try store.save(found)
                 try? apply?(found)
@@ -542,7 +589,7 @@ public final class ModelTuner: @unchecked Sendable {
     }
 
     private func search(_ model: ModelConfig, support: LlamaSupport, hardware: TuneHardware, layers: Int?, training: Int?, modelBytes: Int,
-                        deadline: Double, cluster: ClusterLaunchPlan?, report: TuneReport) async throws -> TuneEntry {
+                        deadline: Double, cluster: ClusterLaunchPlan?, guests: TuneGuestMemory, report: TuneReport) async throws -> TuneEntry {
         var launches = 0
         var tried: [TuneTrial] = []
 
@@ -556,7 +603,7 @@ public final class ModelTuner: @unchecked Sendable {
             let settings = tuneBaseline(model: model, support: support, hardware: hardware, context: context)
             launches += 1
             report("Trying \(settings.threads) threads with \(tuneGrouped(context)) tokens of context\u{2026}")
-            let attempt = try await run(model, settings, deadline: deadline, cluster: cluster, report: report)
+            let attempt = try await run(model, settings, deadline: deadline, cluster: cluster, guests: guests, report: report)
             if let speed = attempt.speed {
                 if tuneFits(resident: speed.memoryBytes, total: hardware.memoryTotal) {
                     tried.append(TuneTrial(label: "\(settings.threads) threads, \(context) context", promptTokensPerSecond: speed.promptTokensPerSecond,
@@ -584,7 +631,7 @@ public final class ModelTuner: @unchecked Sendable {
             if settings == chosen.settings { continue }
             launches += 1
             report("Trying \(change.label)\u{2026}")
-            var attempt = try await run(model, settings, deadline: deadline, cluster: cluster, report: report)
+            var attempt = try await run(model, settings, deadline: deadline, cluster: cluster, guests: guests, report: report)
             var used = settings
             // A graphics chip that cannot hold every layer gets half of them.
             if case .gpu = change, attempt.speed == nil, let layers, layers > 1, canLaunch(launches, deadline) {
@@ -593,7 +640,7 @@ public final class ModelTuner: @unchecked Sendable {
                 used = TuneChange.gpu(layers / 2).applied(to: chosen.settings)
                 launches += 1
                 report("Trying half of the layers on the graphics chip\u{2026}")
-                attempt = try await run(model, used, deadline: deadline, cluster: cluster, report: report)
+                attempt = try await run(model, used, deadline: deadline, cluster: cluster, guests: guests, report: report)
             }
             guard let speed = attempt.speed else {
                 tried.append(TuneTrial(label: change.label, promptTokensPerSecond: nil, generationTokensPerSecond: nil, note: attempt.failure))
@@ -610,7 +657,7 @@ public final class ModelTuner: @unchecked Sendable {
         // 3. A cluster launch: batch sizes, on a long read.
         let candidates = tuneBatchCandidates(support: support, cluster: cluster)
         if !candidates.isEmpty {
-            let batch = try await searchBatch(model, base: chosen.settings, candidates: candidates, cluster: cluster, report: report)
+            let batch = try await searchBatch(model, base: chosen.settings, candidates: candidates, cluster: cluster, guests: guests, report: report)
             launches += batch.launches
             tried += batch.tried
             chosen.settings.batch = batch.chosen?.batch
@@ -626,8 +673,11 @@ public final class ModelTuner: @unchecked Sendable {
     /// Measures the usual batch sizes and then each candidate pair on a long prompt (reading speed), and returns the pair that reads
     /// fastest without any of: failing to start, tripping a guest's memory watchdog, leaving a guest under its safe lending margin, or
     /// losing more than `maximumBatchGenerationLoss` of writing speed. Nil when nothing beat the usual sizes: they stay.
-    private func searchBatch(_ model: ModelConfig, base: TuneSettings, candidates: [LaunchBatch], cluster: ClusterLaunchPlan?,
+    /// The guests' memory is what makes a larger pair safe to judge: when it cannot be read (with the usual sizes loaded, or during a pair),
+    /// only the default pair is tried, and the reason is noted.
+    private func searchBatch(_ model: ModelConfig, base: TuneSettings, candidates all: [LaunchBatch], cluster: ClusterLaunchPlan?, guests: TuneGuestMemory,
                              report: TuneReport) async throws -> (chosen: LaunchBatch?, tried: [TuneTrial], launches: Int) {
+        var candidates = all
         var tried: [TuneTrial] = []
         var launches = 0
         let deadline = environment.uptime() + options.batchBudgetSeconds
@@ -647,13 +697,19 @@ public final class ModelTuner: @unchecked Sendable {
         try Task.checkCancellation()
         launches += 1
         report("Trying the usual batch sizes on a long text\u{2026}")
-        let first = try await run(model, usual, deadline: deadline, cluster: cluster, promptWords: options.batchPromptWords, report: report)
+        let first = try await run(model, usual, deadline: deadline, cluster: cluster, guests: guests, promptWords: options.batchPromptWords, report: report)
         guard let baseline = first.speed else {
             tried.append(TuneTrial(label: "usual batch sizes", promptTokensPerSecond: nil, generationTokensPerSecond: nil, note: first.failure))
             return (nil, tried, launches)
         }
         tried.append(TuneTrial(label: "usual batch sizes", promptTokensPerSecond: baseline.promptTokensPerSecond,
                                generationTokensPerSecond: baseline.generationTokensPerSecond, note: nil))
+        // Guest memory unknown: larger pairs cannot be judged safe, so only today's default is tried.
+        var memoryUnknown = first.guestProblem != nil
+        if let problem = first.guestProblem {
+            candidates = candidates.filter { $0 == tuneDefaultClusterBatch }
+            tried.append(TuneTrial(label: "batch sizes", promptTokensPerSecond: nil, generationTokensPerSecond: nil, note: problem))
+        }
         var best: (pair: LaunchBatch?, speed: TuneSpeed) = (nil, baseline)
         for pair in candidates {
             try Task.checkCancellation()
@@ -662,8 +718,15 @@ public final class ModelTuner: @unchecked Sendable {
             settings.batch = pair.batch; settings.ubatch = pair.ubatch
             launches += 1
             report("Trying batch \(pair.label)\u{2026}")
-            let attempt = try await run(model, settings, deadline: deadline, cluster: cluster, promptWords: options.batchPromptWords, report: report)
+            let attempt = try await run(model, settings, deadline: deadline, cluster: cluster, guests: guests, promptWords: options.batchPromptWords, report: report)
             let label = "batch \(pair.label)"
+            // The memory stopped being readable part way: this pair cannot be judged safe, and no larger one is tried.
+            if !memoryUnknown, attempt.speed != nil, let problem = attempt.guestProblem {
+                memoryUnknown = true
+                tried.append(TuneTrial(label: label, promptTokensPerSecond: attempt.speed?.promptTokensPerSecond,
+                                       generationTokensPerSecond: attempt.speed?.generationTokensPerSecond, note: problem))
+                break
+            }
             if let rejection = tuneBatchRejection(speed: attempt.speed, failure: attempt.failure, guests: attempt.guests, baseline: baseline,
                                                   maximumGenerationLoss: options.maximumBatchGenerationLoss) {
                 tried.append(TuneTrial(label: label, promptTokensPerSecond: attempt.speed?.promptTokensPerSecond,
@@ -684,8 +747,8 @@ public final class ModelTuner: @unchecked Sendable {
     }
 
     /// One test launch: start a runtime of our own with `settings`, run the fixed test, read memory, stop it.
-    private func run(_ model: ModelConfig, _ settings: TuneSettings, deadline: Double, cluster: ClusterLaunchPlan?, promptWords: Int? = nil,
-                     report: TuneReport) async throws -> Attempt {
+    private func run(_ model: ModelConfig, _ settings: TuneSettings, deadline: Double, cluster: ClusterLaunchPlan?, guests: TuneGuestMemory,
+                     promptWords: Int? = nil, report: TuneReport) async throws -> Attempt {
         var tuned = model
         tuned.threads = settings.threads; tuned.context = settings.context; tuned.gpuLayers = settings.gpuLayers
         if !settings.draft { tuned.draft = "" }
@@ -704,7 +767,8 @@ public final class ModelTuner: @unchecked Sendable {
             let remaining = max(1, deadline - environment.uptime())
             let runtime = trial(scratchStore, Int(min(120, remaining) * 1000))
             if let cluster, let control = runtime as? ClusterRuntimeControl { await control.setClusterPlan(cluster) }
-            attempt = try await measureOwned(runtime, deadline: deadline, promptWords: promptWords ?? options.promptWords, sampleGuests: cluster != nil, report: report)
+            attempt = try await measureOwned(runtime, deadline: deadline, promptWords: promptWords ?? options.promptWords,
+                                             guests: cluster.map { (guests, $0.rpcTargets.count) }, report: report)
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -713,7 +777,9 @@ public final class ModelTuner: @unchecked Sendable {
         return attempt
     }
 
-    private func measureOwned(_ runtime: BackendRuntime, deadline: Double, promptWords: Int, sampleGuests: Bool, report: TuneReport) async throws -> Attempt {
+    /// `guests`: a cluster launch's guest reader and how many guests it has; nil reads none.
+    private func measureOwned(_ runtime: BackendRuntime, deadline: Double, promptWords: Int, guests: (reader: TuneGuestMemory, expected: Int)?,
+                              report: TuneReport) async throws -> Attempt {
         var result = Attempt(speed: nil, failure: nil)
         do {
             let endpoint = try await withTaskCancellationHandler { try await runtime.start() } onCancel: { Task { try? await runtime.stop(force: true) } }
@@ -723,7 +789,12 @@ public final class ModelTuner: @unchecked Sendable {
             let timings = try await complete(endpoint: endpoint, headers: headers, deadline: deadline, promptWords: promptWords)
             let memory = pid.flatMap { environment.memory($0) } ?? 0
             // Guests are read while the model is still loaded on them.
-            if sampleGuests { result.guests = await environment.guests() }
+            if let guests {
+                let read: Result<[TuneGuestSample], Error>
+                do { read = .success(try await guests.reader.read()) } catch is CancellationError { throw CancellationError() } catch { read = .failure(error) }
+                result.guests = (try? read.get()) ?? []
+                result.guestProblem = tuneGuestMemoryProblem(read, names: guests.reader.names, expected: guests.expected)
+            }
             report("Reading speed: \(tuneSpeedText(timings.prompt)) tokens/s")
             report("Writing speed: \(tuneSpeedText(timings.generation)) tokens/s")
             result.speed = TuneSpeed(promptTokensPerSecond: timings.prompt, generationTokensPerSecond: timings.generation, memoryBytes: memory)

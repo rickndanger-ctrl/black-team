@@ -110,6 +110,8 @@ public final class Backend: @unchecked Sendable {
     /// Tuning a model by itself the first time it loads on this computer (Runtime/AutoTune.swift). Idle until `startAutoTune()`.
     let autoTune = AutoTuneController()
     var tuneEnvironment = TuneEnvironment()
+    /// Where the optimizer learns the cluster the model in use launches with (App/BackendTune.swift). Guarded by `lock`.
+    var tuneClusterSource: (@Sendable () async -> TuneCluster?)?
     var tuneTrial: (@Sendable (ConfigStore, Int) -> BackendRuntime)?
     /// The "Set up your agents" run in progress and how far each step is (Desktop/DesktopSetup.swift). Idle until a run starts.
     let setupRun = SetupRunState()

@@ -5,9 +5,9 @@ import Foundation
 /// file or a home folder in Black Team's own data folder. It never edits the harness's own configuration.
 ///
 /// Every preset launches the harness lean: a local model reads the whole first request before it
-/// answers, so each one leaves out the person's global instruction files, memory, plugins and skills,
+/// answers, so each one leaves out the person's own (global) instruction files, memory, plugins and skills,
 /// MCP servers, web search and telemetry, using only options the harness itself documents.
-/// The core coding tools (read and edit files, run commands) stay.
+/// The core coding tools (read and edit files, run commands) and the project's own AGENTS.md / CLAUDE.md stay.
 
 private let hours = 6 * 60 * 60 * 1000
 
@@ -33,10 +33,24 @@ public struct PresetBuild: Sendable {
     public var opensLocalPage: Bool
     /// `dir` must exist even when no file is written: the harness uses it as its home folder.
     public var usesDir: Bool
+    /// Files written into `dir` only when missing: the harness keeps adding to them (its folder-trust records).
+    public var seedFiles: [(name: String, content: JSONValue)]
+    /// Set for a harness whose personal settings can only be moved with XDG_CONFIG_HOME: the launch gets a
+    /// config home of its own in `dir` that links back every entry of the person's real one except this one,
+    /// so git, gh and other tools started from the harness still find their own settings.
+    public var configHomeWithout: String?
     public init(args: [String] = [], env: [String: String] = [:], files: [(name: String, content: JSONValue)] = [],
-                opensLocalPage: Bool = false, usesDir: Bool = false) {
+                opensLocalPage: Bool = false, usesDir: Bool = false,
+                seedFiles: [(name: String, content: JSONValue)] = [], configHomeWithout: String? = nil) {
         self.args = args; self.env = env; self.files = files; self.opensLocalPage = opensLocalPage; self.usesDir = usesDir
+        self.seedFiles = seedFiles; self.configHomeWithout = configHomeWithout
     }
+}
+
+/// The person's own config home: XDG_CONFIG_HOME when it is set to a full path, else ~/.config.
+public func personalConfigHome(_ environment: [String: String] = ProcessInfo.processInfo.environment) -> String {
+    if let x = environment["XDG_CONFIG_HOME"], x.hasPrefix("/") { return x }
+    return NSHomeDirectory() + "/.config"
 }
 
 public struct HarnessPreset: Sendable {
@@ -66,9 +80,11 @@ private func stripV1(_ endpoint: String) -> String {
 public let PRESETS: [HarnessPreset] = [
     HarnessPreset(id: "claude", name: "Claude Code", command: "claude") { v in
         // Needs a server that also speaks the Anthropic Messages API: llama.cpp, Ollama and LM Studio do.
-        // --bare: a minimal system prompt and the Bash, Read and Edit tools; no CLAUDE.md, auto memory,
-        // hooks, plugins or claude.ai sign-in. --strict-mcp-config with no --mcp-config: no MCP servers.
-        PresetBuild(args: ["--bare", "--strict-mcp-config"], env: [
+        // Its own config folder: none of the person's ~/.claude CLAUDE.md, settings, hooks, plugins, skills or
+        // sign-in; the project's own CLAUDE.md still loads. --tools keeps the core four; --strict-mcp-config with
+        // no --mcp-config: no MCP servers. (--tools takes several values, so it must not be the last option.)
+        PresetBuild(args: ["--tools", "Bash,Edit,Read,Write", "--strict-mcp-config"], env: [
+            "CLAUDE_CONFIG_DIR": v.dir,
             "ANTHROPIC_BASE_URL": stripV1(v.endpoint), "ANTHROPIC_AUTH_TOKEN": v.key, "ANTHROPIC_MODEL": v.model,
             "ANTHROPIC_DEFAULT_OPUS_MODEL": v.model, "ANTHROPIC_DEFAULT_SONNET_MODEL": v.model, "ANTHROPIC_DEFAULT_HAIKU_MODEL": v.model,
             "ANTHROPIC_SMALL_FAST_MODEL": v.model, "CLAUDE_CODE_SUBAGENT_MODEL": v.model,
@@ -77,9 +93,11 @@ public let PRESETS: [HarnessPreset] = [
             // A local model can take minutes to read a long prompt; the stock deadlines assume a data centre.
             "API_TIMEOUT_MS": String(hours), "CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS": String(hours),
             "CLAUDE_ENABLE_BYTE_WATCHDOG": "0", "CLAUDE_ENABLE_STREAM_WATCHDOG": "0", "API_FORCE_IDLE_TIMEOUT": "0",
-            "CLAUDE_CODE_DISABLE_CLAUDE_MDS": "1", "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
+            "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1", "ENABLE_CLAUDEAI_MCP_SERVERS": "false",
             "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL": "1",
-        ])
+        ], usesDir: true,
+        // Skips the first-run theme and sign-in screens. Written once: Claude Code keeps its folder-trust answers here.
+        seedFiles: [(".claude.json", ["hasCompletedOnboarding": true])])
     },
     HarnessPreset(id: "codex", name: "Codex", command: "codex") { v in
         let pairs: [(String, JSONValue)] = [
@@ -87,9 +105,9 @@ public let PRESETS: [HarnessPreset] = [
             ("model_providers.black_team.base_url", .string(v.endpoint)), ("model_providers.black_team.wire_api", "responses"),
             ("model_providers.black_team.env_key", "OPENAI_API_KEY"), ("model_providers.black_team.stream_idle_timeout_ms", .number(Double(hours))),
             ("model", .string(v.model)), ("model_context_window", .number(Double(v.context))), ("web_search", "disabled"),
-            // No AGENTS.md, skills list, plugins, connectors, subagent or goal tools, memories, hooks or image viewer;
+            // The project's AGENTS.md stays; no skills list, plugins, connectors, subagent or goal tools, memories, hooks or image viewer;
             // no analytics, feedback, update check or background recaps.
-            ("project_doc_max_bytes", 0), ("skills.include_instructions", false), ("skills.bundled.enabled", false),
+            ("skills.include_instructions", false), ("skills.bundled.enabled", false),
             ("features.plugins", false), ("features.apps", false), ("features.multi_agent", false), ("features.goals", false),
             ("features.memories", false), ("features.hooks", false), ("features.view_image", false),
             ("analytics.enabled", false), ("feedback.enabled", false), ("check_for_update_on_startup", false), ("tui.auto_recap", false),
@@ -104,7 +122,7 @@ public let PRESETS: [HarnessPreset] = [
         let provider: JSONValue = ["baseUrl": .string(v.endpoint), "api": "openai-completions", "apiKey": .string(v.key),
             "compat": ["supportsDeveloperRole": false, "maxTokensField": "max_tokens"], "models": [model]]
         return PresetBuild(args: ["--provider", "black-team", "--model", v.model,
-                                  "--no-context-files", "--no-skills", "--no-extensions", "--no-prompt-templates"],
+                                  "--no-skills", "--no-extensions", "--no-prompt-templates"],
             env: ["PI_CODING_AGENT_DIR": v.dir, "PI_OFFLINE": "1", "PI_TELEMETRY": "0"],
             files: [("models.json", ["providers": ["black-team": provider]])])
     },
@@ -119,9 +137,13 @@ public let PRESETS: [HarnessPreset] = [
                 "options": ["baseURL": .string(v.endpoint), "apiKey": .string(v.key), "timeout": false],
                 "models": [v.model: ["name": .string(v.name)]]]]]
         return PresetBuild(args: [], env: ["OPENCODE_CONFIG_CONTENT": config.text(),
-            "OPENCODE_DISABLE_CLAUDE_CODE": "1", "OPENCODE_DISABLE_EXTERNAL_SKILLS": "1", "OPENCODE_DISABLE_PROJECT_CONFIG": "1",
+            "OPENCODE_DISABLE_CLAUDE_CODE": "1", "OPENCODE_DISABLE_EXTERNAL_SKILLS": "1",
             "OPENCODE_DISABLE_AUTOUPDATE": "1", "OPENCODE_DISABLE_MODELS_FETCH": "1", "OPENCODE_DISABLE_LSP_DOWNLOAD": "1",
-            "OPENCODE_DISABLE_DEFAULT_PLUGINS": "1", "OPENCODE_PURE": "1"])
+            "OPENCODE_DISABLE_DEFAULT_PLUGINS": "1", "OPENCODE_PURE": "1"],
+            // OpenCode reads the person's AGENTS.md and MCP servers from $XDG_CONFIG_HOME/opencode and has no switch
+            // to skip them; its config home becomes one of Black Team's that leaves only that folder out.
+            // The project's AGENTS.md and opencode.json still load (inline settings above win over the latter).
+            configHomeWithout: "opencode")
     },
     HarnessPreset(id: "dsh", name: "DeepSeek Harness", command: "dsh") { v in
         // The patch switches its hosted providers off, so this launch can only reach the local model.
@@ -159,7 +181,8 @@ public let PRESETS: [HarnessPreset] = [
 public func preset(_ id: String) -> HarnessPreset? { PRESETS.first { $0.id == id } }
 
 /// Turns a preset into what the launcher adds. Files are written privately: one can hold the model's key.
-public func applyPreset(_ id: String, _ values: PresetValues, stateDir: String) throws -> AppliedPreset {
+public func applyPreset(_ id: String, _ values: PresetValues, stateDir: String,
+                        configHome: String = personalConfigHome()) throws -> AppliedPreset {
     guard let found = preset(id) else {
         throw BlackTeamError("This harness uses a connection Black Team does not know. Remove it and connect it again.")
     }
@@ -167,13 +190,43 @@ public func applyPreset(_ id: String, _ values: PresetValues, stateDir: String) 
     var values = values
     values.dir = dir
     let built = found.build(values)
-    if !built.files.isEmpty || built.usesDir {
+    if !built.files.isEmpty || !built.seedFiles.isEmpty || built.usesDir || built.configHomeWithout != nil {
         try privateDirectory(dir)
         for (name, content) in built.files {
             let file = dir + "/" + name
             let data = Data((content.text(pretty: true) + "\n").utf8)
             try CoreFS.writeAtomic(file, data, temporary: "\(file).\(CoreFS.hex(10)).tmp")
         }
+        for (name, content) in built.seedFiles where !FileManager.default.fileExists(atPath: dir + "/" + name) {
+            let file = dir + "/" + name
+            let data = Data((content.text(pretty: true) + "\n").utf8)
+            try CoreFS.writeAtomic(file, data, temporary: "\(file).\(CoreFS.hex(10)).tmp")
+        }
     }
-    return AppliedPreset(args: built.args, env: built.env, opensLocalPage: built.opensLocalPage)
+    var env = built.env
+    if let left = built.configHomeWithout {
+        env["XDG_CONFIG_HOME"] = try mirrorConfigHome(from: configHome, into: dir + "/config-home", without: left)
+    }
+    return AppliedPreset(args: built.args, env: env, opensLocalPage: built.opensLocalPage)
+}
+
+/// Builds `into` as a config home that links to every entry of `from` except `without`, and returns its path.
+/// Links are refreshed on each launch: new entries are added, entries gone from `from` are removed.
+/// Only links are touched; anything else in `into` (the harness's own settings folder) is kept.
+func mirrorConfigHome(from real: String, into shadow: String, without left: String) throws -> String {
+    let fm = FileManager.default
+    try privateDirectory(shadow)
+    let realEntries = Set(((try? fm.contentsOfDirectory(atPath: real)) ?? []).filter { $0 != left })
+    for name in (try? fm.contentsOfDirectory(atPath: shadow)) ?? [] {
+        let path = shadow + "/" + name
+        guard (try? fm.destinationOfSymbolicLink(atPath: path)) != nil else { continue }
+        if name == left || !realEntries.contains(name) || (try? fm.destinationOfSymbolicLink(atPath: path)) != real + "/" + name {
+            try fm.removeItem(atPath: path)
+        }
+    }
+    for name in realEntries where (try? fm.destinationOfSymbolicLink(atPath: shadow + "/" + name)) == nil
+        && !fm.fileExists(atPath: shadow + "/" + name) {
+        try fm.createSymbolicLink(atPath: shadow + "/" + name, withDestinationPath: real + "/" + name)
+    }
+    return shadow
 }

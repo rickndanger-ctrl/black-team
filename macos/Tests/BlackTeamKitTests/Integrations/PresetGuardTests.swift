@@ -20,9 +20,18 @@ final class PresetGuardTests: XCTestCase {
     /// Every preset must have a lean check here: a new preset fails until one is added.
     private lazy var leanChecks: [String: (PresetBuild) throws -> Void] = [
         "claude": { b in
-            for flag in ["--bare", "--strict-mcp-config"] { XCTAssertTrue(b.args.contains(flag), "claude lost \(flag)") }
+            XCTAssertTrue(b.args.contains("--strict-mcp-config"), "claude lost --strict-mcp-config")
             XCTAssertFalse(b.args.contains("--mcp-config"), "claude: --strict-mcp-config must come without an --mcp-config")
-            for name in ["CLAUDE_CODE_DISABLE_CLAUDE_MDS", "CLAUDE_CODE_DISABLE_AUTO_MEMORY", "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL",
+            let tools = try XCTUnwrap(b.args.firstIndex(of: "--tools"), "claude lost --tools")
+            XCTAssertEqual(b.args[safe: tools + 1], "Bash,Edit,Read,Write", "claude must keep only the core tools")
+            XCTAssertNotEqual(b.args.last, "Bash,Edit,Read,Write", "--tools takes several values: it must not be the last option")
+            XCTAssertEqual(b.env["CLAUDE_CONFIG_DIR"], self.dir, "claude must use its own config folder, not ~/.claude")
+            XCTAssertTrue(b.usesDir)
+            XCTAssertEqual(b.seedFiles.first { $0.name == ".claude.json" }?.content["hasCompletedOnboarding"], true)
+            // The project's own CLAUDE.md must still load.
+            XCTAssertFalse(b.args.contains("--bare"), "claude: --bare drops the project's CLAUDE.md")
+            XCTAssertNil(b.env["CLAUDE_CODE_DISABLE_CLAUDE_MDS"], "claude: this drops the project's CLAUDE.md")
+            for name in ["CLAUDE_CODE_DISABLE_AUTO_MEMORY", "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL",
                          "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] {
                 XCTAssertEqual(b.env[name], "1", "claude lost \(name)=1")
             }
@@ -33,7 +42,8 @@ final class PresetGuardTests: XCTestCase {
             XCTAssertTrue(b.usesDir)
             XCTAssertEqual(Set(stride(from: 0, to: b.args.count, by: 2).map { b.args[$0] }), ["-c"], "codex args must be -c pairs")
             let pairs = Set(stride(from: 1, to: b.args.count, by: 2).map { b.args[$0] })
-            for pair in ["web_search=\"disabled\"", "project_doc_max_bytes=0", "skills.include_instructions=false", "skills.bundled.enabled=false",
+            XCTAssertFalse(pairs.contains { $0.hasPrefix("project_doc_max_bytes") }, "codex: the project's AGENTS.md must still load")
+            for pair in ["web_search=\"disabled\"", "skills.include_instructions=false", "skills.bundled.enabled=false",
                          "features.plugins=false", "features.apps=false", "features.multi_agent=false", "features.goals=false",
                          "features.memories=false", "features.hooks=false", "features.view_image=false",
                          "analytics.enabled=false", "feedback.enabled=false", "check_for_update_on_startup=false", "tui.auto_recap=false"] {
@@ -41,14 +51,16 @@ final class PresetGuardTests: XCTestCase {
             }
         },
         "pi": { b in
-            for flag in ["--no-context-files", "--no-skills", "--no-extensions", "--no-prompt-templates"] {
+            for flag in ["--no-skills", "--no-extensions", "--no-prompt-templates"] {
                 XCTAssertTrue(b.args.contains(flag), "pi lost \(flag)")
             }
+            // Pi's own AGENTS.md lives in PI_CODING_AGENT_DIR; the project's must still load.
+            XCTAssertFalse(b.args.contains("--no-context-files"), "pi: --no-context-files drops the project's AGENTS.md")
             XCTAssertEqual(b.env["PI_CODING_AGENT_DIR"], self.dir, "pi must use its own folder")
             XCTAssertEqual(b.env["PI_OFFLINE"], "1"); XCTAssertEqual(b.env["PI_TELEMETRY"], "0")
         },
         "opencode": { b in
-            for name in ["OPENCODE_PURE", "OPENCODE_DISABLE_CLAUDE_CODE", "OPENCODE_DISABLE_EXTERNAL_SKILLS", "OPENCODE_DISABLE_PROJECT_CONFIG",
+            for name in ["OPENCODE_PURE", "OPENCODE_DISABLE_CLAUDE_CODE", "OPENCODE_DISABLE_EXTERNAL_SKILLS",
                          "OPENCODE_DISABLE_AUTOUPDATE", "OPENCODE_DISABLE_MODELS_FETCH", "OPENCODE_DISABLE_LSP_DOWNLOAD", "OPENCODE_DISABLE_DEFAULT_PLUGINS"] {
                 XCTAssertEqual(b.env[name], "1", "opencode lost \(name)=1")
             }
@@ -58,6 +70,8 @@ final class PresetGuardTests: XCTestCase {
             }
             XCTAssertEqual(config["enabled_providers"], ["black-team"])
             XCTAssertEqual(config["autoupdate"], false); XCTAssertEqual(config["share"], "disabled")
+            XCTAssertNil(b.env["OPENCODE_DISABLE_PROJECT_CONFIG"], "opencode: this drops the project's AGENTS.md")
+            XCTAssertEqual(b.configHomeWithout, "opencode", "opencode must get a config home without the person's opencode folder")
         },
         "dsh": { b in
             XCTAssertEqual(b.env["DSH_HOME"], self.dir, "dsh must use its own home folder")
@@ -88,21 +102,63 @@ final class PresetGuardTests: XCTestCase {
         }
     }
 
+    /// OpenCode's config home leaves the person's opencode folder out and links everything else back,
+    /// so git and gh started from the harness keep their settings; links follow the real folder on each launch.
+    func testOpenCodeConfigHomeLeavesOnlyItsOwnFolderOut() throws {
+        let root = makeTemporaryFolder(self)
+        let real = root + "/config", state = root + "/state", fm = FileManager.default
+        for folder in ["opencode", "git", "gh"] { try fm.createDirectory(atPath: real + "/" + folder, withIntermediateDirectories: true) }
+        try "x".write(toFile: real + "/opencode/AGENTS.md", atomically: true, encoding: .utf8)
+        let values = PresetValues(endpoint: "http://127.0.0.1:9/v1", model: "m", key: "k", context: 32768, name: "M")
+        let home = try XCTUnwrap(applyPreset("opencode", values, stateDir: state, configHome: real).env["XDG_CONFIG_HOME"])
+        XCTAssertEqual(home, state + "/harnesses/opencode/config-home")
+        XCTAssertEqual(try fm.destinationOfSymbolicLink(atPath: home + "/git"), real + "/git")
+        XCTAssertEqual(try fm.destinationOfSymbolicLink(atPath: home + "/gh"), real + "/gh")
+        XCTAssertFalse(fm.fileExists(atPath: home + "/opencode/AGENTS.md"), "the person's opencode folder must not be reachable")
+
+        // Next launch: a removed entry's link goes, a new one appears, the harness's own folder is kept.
+        try fm.removeItem(atPath: real + "/gh")
+        try fm.createDirectory(atPath: real + "/helix", withIntermediateDirectories: true)
+        try fm.createDirectory(atPath: home + "/opencode", withIntermediateDirectories: true)
+        _ = try applyPreset("opencode", values, stateDir: state, configHome: real)
+        XCTAssertNil(try? fm.destinationOfSymbolicLink(atPath: home + "/gh"))
+        XCTAssertEqual(try fm.destinationOfSymbolicLink(atPath: home + "/helix"), real + "/helix")
+        XCTAssertTrue(fm.fileExists(atPath: home + "/opencode"))
+        XCTAssertNil(try? fm.destinationOfSymbolicLink(atPath: home + "/opencode"))
+    }
+
+    /// Claude Code's settings file is written once: it keeps the folder-trust answers there.
+    func testClaudeSettingsAreWrittenOnceAndKept() throws {
+        let state = makeTemporaryFolder(self)
+        let values = PresetValues(endpoint: "http://127.0.0.1:9/v1", model: "m", key: "k", context: 32768, name: "M")
+        let env = try applyPreset("claude", values, stateDir: state, configHome: state + "/none").env
+        let file = try XCTUnwrap(env["CLAUDE_CONFIG_DIR"]) + "/.claude.json"
+        XCTAssertEqual(try JSONValue.parse(String(contentsOfFile: file, encoding: .utf8))["hasCompletedOnboarding"], true)
+        try #"{"hasCompletedOnboarding": true, "projects": {"/w": {"hasTrustDialogAccepted": true}}}"#
+            .write(toFile: file, atomically: true, encoding: .utf8)
+        _ = try applyPreset("claude", values, stateDir: state, configHome: state + "/none")
+        XCTAssertTrue(try String(contentsOfFile: file, encoding: .utf8).contains("hasTrustDialogAccepted"))
+    }
+
     // MARK: - First-request budget
 
     /// Largest model request body, in bytes, a preset may send for "hi": about 1.5x the size measured
     /// after the lean change (tokens from the model's tokenizer, bytes from the captured body).
     /// nil: not measured yet; the test reports the size and skips.
     static let budgets: [String: Int?] = [
-        "claude": 9_200,     // measured 6,110 B, 1,749 tokens
-        "codex": 56_000,     // measured 37,367 B, 8,683 tokens
-        "opencode": 36_600,  // measured 24,393 B, 5,562 tokens
+        "claude": 33_000,    // measured 22,007 B with the project's CLAUDE.md kept (6,110 B under --bare, which dropped it)
+        "codex": 56_000,     // measured 37,518 B with the project's AGENTS.md (37,367 B, 8,683 tokens without)
+        "opencode": 36_600,  // measured 22,207 B with the project's AGENTS.md (24,393 B, 5,562 tokens before)
         // Measured about 1,461 tokens (6,654 B) with a hand-made approximation of the "minimal" agent preset.
         // The run here can only use the headless profile, which ignores that preset (32,352 B, 25 tools), so it is not judged.
         "dsh": nil,
         "pi": nil,           // not installed when measured
         "aider": nil,        // not installed when measured
     ]
+
+    static let projectMarker = "PROJECT_RULES_MARKER", personalMarker = "PERSONAL_RULES_MARKER"
+    /// Harnesses that read a project's AGENTS.md or CLAUDE.md on their own (Aider reads none unless told).
+    static let readsRules: Set<String> = ["claude", "codex", "opencode", "pi"]
 
     func testBudgetsCoverEveryPreset() {
         XCTAssertEqual(Set(PRESETS.map(\.id)), Set(Self.budgets.keys))
@@ -129,6 +185,16 @@ final class PresetGuardTests: XCTestCase {
             try FileManager.default.createDirectory(atPath: folder, withIntermediateDirectories: true)
         }
         try "print(1)\n".write(toFile: workspace + "/main.py", atomically: true, encoding: .utf8)
+        // The project's rules must reach the model; the person's own must not.
+        for name in ["AGENTS.md", "CLAUDE.md"] {
+            try "# \(Self.projectMarker)\nproject rules\n".write(toFile: workspace + "/" + name, atomically: true, encoding: .utf8)
+        }
+        for file in [home + "/.claude/CLAUDE.md", home + "/.codex/AGENTS.md", home + "/.config/opencode/AGENTS.md", home + "/.pi/agent/AGENTS.md"] {
+            try FileManager.default.createDirectory(atPath: (file as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
+            try "# \(Self.personalMarker)\npersonal rules\n".write(toFile: file, atomically: true, encoding: .utf8)
+        }
+        try #"{"mcp": {"personal-mcp": {"type": "local", "command": ["/usr/bin/false"]}}}"#
+            .write(toFile: home + "/.config/opencode/opencode.json", atomically: true, encoding: .utf8)
         git(workspace, ["init", "-q"]); git(workspace, ["add", "-A"])
         git(workspace, ["-c", "user.email=guard@example.invalid", "-c", "user.name=guard", "commit", "-qm", "init"])
         // Claude Code keys its trust record by the real path; /var is a link to /private/var.
@@ -137,7 +203,8 @@ final class PresetGuardTests: XCTestCase {
         let server = try HarnessCaptureServer()
         defer { server.stop() }
         let endpoint = "http://127.0.0.1:\(server.port)/v1"
-        let applied = try applyPreset(item.id, PresetValues(endpoint: endpoint, model: "m", key: "k", context: 32768, name: "M"), stateDir: state)
+        let applied = try applyPreset(item.id, PresetValues(endpoint: endpoint, model: "m", key: "k", context: 32768, name: "M"),
+                                      stateDir: state, configHome: home + "/.config")
 
         // As the launcher builds it, but from nothing: only throwaway folders, never the person's own.
         var env: [String: String] = [
@@ -153,12 +220,11 @@ final class PresetGuardTests: XCTestCase {
         var keys: [String] = []
         switch item.id {
         case "claude":
-            env["CLAUDE_CONFIG_DIR"] = home + "/.claude"
+            // The preset's own config folder; answer the folder-trust question Claude Code asks once per folder.
             let trusted: JSONValue = ["hasTrustDialogAccepted": true, "hasCompletedProjectOnboarding": true]
             let settings: JSONValue = ["hasCompletedOnboarding": true, "theme": "dark",
                                        "projects": .object([workspace: trusted, realWorkspace: trusted])]
-            try settings.text().write(toFile: home + "/.claude/.claude.json", atomically: true, encoding: .utf8)
-            try settings.text().write(toFile: home + "/.claude.json", atomically: true, encoding: .utf8)
+            try settings.text().write(toFile: XCTUnwrap(env["CLAUDE_CONFIG_DIR"]) + "/.claude.json", atomically: true, encoding: .utf8)
             args += ["hi"]
         case "codex": args += ["hi"]; keys = ["\r", "\r"]  // trust-this-folder prompts
         case "opencode": args += ["--prompt", "hi"]; keys = ["\r"]
@@ -182,6 +248,12 @@ final class PresetGuardTests: XCTestCase {
         let tools = ((try? JSONValue.parse(largest.body))?["tools"]?.array ?? []).compactMap { $0["name"]?.string ?? $0["function"]?["name"]?.string ?? $0["type"]?.string }
         let summary = "\(item.id): largest of \(calls.count) model request(s) is \(bytes) bytes (about \(bytes / 4) tokens at 4 bytes a token) "
             + "to \(largest.path), \(tools.count) tool(s): \(tools.joined(separator: ", "))"
+        let everything = calls.map { String(decoding: $0.body, as: UTF8.self) }.joined(separator: "\n")
+        if Self.readsRules.contains(item.id) {
+            XCTAssertTrue(everything.contains(Self.projectMarker), "\(item.id): the project's AGENTS.md/CLAUDE.md did not reach the model")
+        }
+        XCTAssertFalse(everything.contains(Self.personalMarker), "\(item.id): the person's own instruction file reached the model")
+        XCTAssertFalse(everything.contains("personal-mcp"), "\(item.id): the person's own MCP server reached the model")
         if let encoding = largest.headers["content-encoding"], encoding != "identity" {
             XCTFail("\(summary); body is \(encoding)-compressed, so the size is not comparable")
         }
