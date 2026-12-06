@@ -56,8 +56,8 @@ struct PluginsPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            WorkCard(label: "PERSONAL CONNECTIONS \u{00B7} \(connectedCount) OF 5 CONNECTED", title: "Connect your Mac apps") {
-                CardText("Grant macOS permissions for Personal mode to work with your Mac apps. Sending email or iMessages requires your approval.").padding(.bottom, 12)
+            WorkCard(label: "AGENT CONNECTIONS \u{00B7} \(connectedCount) OF 5 CONNECTED", title: "Connect your Mac apps") {
+                CardText("Grant macOS permissions for Agent mode to work with your Mac apps. Sending email or iMessages requires your approval.").padding(.bottom, 12)
                 VStack(spacing: 8) {
                     connectionRow(
                         title: "Apple Mail",

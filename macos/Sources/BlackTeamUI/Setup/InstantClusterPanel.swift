@@ -1,4 +1,5 @@
 import SwiftUI
+import Darwin
 import BlackTeamKit
 
 /// "AirDrop for VRAM": the combined pool bar, the host/guest controls, and the pre-join commitment sheet.
@@ -21,14 +22,13 @@ struct InstantClusterPanel: View {
         WorkCard(label: "INSTANT CLUSTER", title: "How Instant Cluster works") {
             CardText("Combine the safe, unused memory on every Black Team Mac on this network into one pool, so a model too big for any one of them fits across all of them.")
             liveStatusBanner.padding(.top, 14)
-            poolBar.padding(.top, 16)
+            if cluster.snapshot.role != .guest && !(cluster.snapshot.role == .off && mode == .guest) {
+                poolBar.padding(.top, 16)
+            }
             if let notice = cluster.error { BTBanner(kind: .error, message: notice) { cluster.error = nil }.padding(.top, 14) }
             if let okNotice = cluster.notice { BTBanner(kind: .ok, message: okNotice) { cluster.notice = nil }.padding(.top, 10) }
             Divider().overlay(theme.line).padding(.vertical, 18)
             roleControls
-        }
-        .overlay(alignment: .topTrailing) {
-            BlackTeamHelpButton(model: model).padding(.top, 21).padding(.trailing, 23)
         }
         .sheet(item: Binding(get: { cluster.commitmentTarget.map { IdentifiedTarget(value: $0) } }, set: { cluster.commitmentTarget = $0?.value })) { wrapped in
             ClusterCommitmentSheet(model: model, target: wrapped.value)
@@ -246,8 +246,8 @@ struct InstantClusterPanel: View {
         return VStack(alignment: .leading, spacing: 14) {
             if paired {
                 HStack(spacing: 6) {
-                    Circle().fill(theme.ok).frame(width: 7, height: 7)
-                    Text("Paired with \(cluster.snapshot.trustedNodeIds.count) trusted Mac\(cluster.snapshot.trustedNodeIds.count == 1 ? "" : "s")").font(BTFont.mono(11)).foregroundStyle(theme.ok)
+                    Circle().fill(theme.accent).frame(width: 7, height: 7)
+                    Text("Paired with \(cluster.snapshot.trustedNodeIds.count) trusted Mac\(cluster.snapshot.trustedNodeIds.count == 1 ? "" : "s")").font(BTFont.mono(11)).foregroundStyle(theme.ink2)
                 }
                 BTPlainDetails(title: "Pair another Host Mac") { pairingFields.padding(.top, 10) }
             } else {
@@ -473,25 +473,43 @@ struct ClusterLockBanner: View {
     @ObservedObject var model: AppModel
     @ObservedObject private var cluster: ClusterViewModel
     @Environment(\.btTheme) private var theme
+    var showActiveRoleStatus: Bool = true
 
-    init(model: AppModel) {
+    /// Desktop Macs have no lid, so never tell them to close (or keep open) one.
+    private static var isLaptopMac: Bool {
+        var size = 0
+        guard sysctlbyname("hw.model", nil, &size, nil, 0) == 0, size > 0 else { return false }
+        var buffer = [CChar](repeating: 0, count: size)
+        guard sysctlbyname("hw.model", &buffer, &size, nil, 0) == 0 else { return false }
+        return String(cString: buffer).hasPrefix("MacBook")
+    }
+
+    init(model: AppModel, showActiveRoleStatus: Bool = true) {
         self.model = model
+        self.showActiveRoleStatus = showActiveRoleStatus
         _cluster = ObservedObject(wrappedValue: model.cluster)
+    }
+
+    private var hasRows: Bool {
+        if cluster.snapshot.modelStoppedNotice != nil || cluster.snapshot.disconnectedPeerNotice != nil || cluster.snapshot.returningPeerNotice != nil || cluster.snapshot.localNetworkDenied { return true }
+        return showActiveRoleStatus && (cluster.snapshot.role == .host || cluster.snapshot.role == .guest)
     }
 
     var body: some View {
         VStack(spacing: 8) {
-            if cluster.snapshot.role == .host {
-                let count = cluster.snapshot.activePeers.count
-                row(kind: .ok, text: String(format: "\u{25CF} CLUSTER LOCKED  |  %d node%@  \u{00B7}  %.1f GB Pool", count, count == 1 ? "" : "s", cluster.totalPoolGiB),
-                    action: "Uncluster & Reload") { Task { await cluster.stopHosting() } }
-            }
-            if cluster.snapshot.role == .guest {
-                row(kind: .ok, text: String(format: "\u{25CF} LENDING %.1f GB  |  %.1f GB Free on This Mac  \u{00B7}  Do not close lid", cluster.snapshot.guestLendGiB, cluster.snapshot.guestFreeGiB),
-                    action: "Stop Lending & Reclaim RAM") { Task { await cluster.stopLending() } }
-            }
-            if let plan = cluster.snapshot.activePlan, cluster.snapshot.role == .host {
-                ForEach(plan.idleGuestNotices(guests: cluster.snapshot.activePeers), id: \.self) { text in row(kind: .notice, text: text, action: "") {} }
+            if showActiveRoleStatus {
+                if cluster.snapshot.role == .host {
+                    let count = cluster.snapshot.activePeers.count
+                    activeClusterRow(text: String(format: "CLUSTER LOCKED  |  %d node%@  \u{00B7}  %.1f GB Pool", count, count == 1 ? "" : "s", cluster.totalPoolGiB),
+                        action: "Uncluster & Reload") { Task { await cluster.stopHosting() } }
+                }
+                if cluster.snapshot.role == .guest {
+                    activeClusterRow(text: String(format: "LENDING %.1f GB  |  %.1f GB Free on This Mac  \u{00B7}  \(Self.isLaptopMac ? "Do not close lid" : "Keep this Mac awake")", cluster.snapshot.guestLendGiB, cluster.snapshot.guestFreeGiB),
+                        action: "Stop Lending & Reclaim RAM") { Task { await cluster.stopLending() } }
+                }
+                if let plan = cluster.snapshot.activePlan, cluster.snapshot.role == .host {
+                    ForEach(plan.idleGuestNotices(guests: cluster.snapshot.activePeers), id: \.self) { text in row(kind: .notice, text: text, action: "") {} }
+                }
             }
             if let text = cluster.snapshot.modelStoppedNotice {
                 row(kind: .warn, text: text, action: "Reload on Remaining Devices") { Task { await cluster.reloadOnRemainingDevices(model: model.status?.config.model) } }
@@ -509,7 +527,22 @@ struct ClusterLockBanner: View {
                 }
             }
         }
-        .padding(.bottom, cluster.snapshot.role == .off && cluster.snapshot.disconnectedPeerNotice == nil && cluster.snapshot.modelStoppedNotice == nil && cluster.snapshot.returningPeerNotice == nil && !cluster.snapshot.localNetworkDenied ? 0 : 14)
+        .padding(.bottom, hasRows ? 14 : 0)
+    }
+
+    /// Warm, brand-coloured pairing/status row \u{2014} not the cold green "OK" banner styling.
+    private func activeClusterRow(text: String, action: String, _ run: @escaping () -> Void) -> some View {
+        HStack(spacing: 14) {
+            HStack(spacing: 6) {
+                Text("\u{25CF}").font(BTFont.mono(11)).foregroundStyle(theme.accent)
+                Text(text).font(BTFont.mono(11)).tracking(0.2).foregroundStyle(theme.ink)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if !action.isEmpty { Button(action, action: run).buttonStyle(.btSecondary) }
+        }
+        .padding(.horizontal, 16).padding(.vertical, 12)
+        .background(RoundedRectangle(cornerRadius: Theme.radius).fill(theme.surface2))
+        .overlay(RoundedRectangle(cornerRadius: Theme.radius).stroke(theme.accent.opacity(0.42), lineWidth: 1))
     }
 
     private func row(kind: BTBanner.Kind, text: String, action: String, _ run: @escaping () -> Void) -> some View {

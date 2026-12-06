@@ -196,15 +196,91 @@ struct RunCeilings: Equatable, Sendable {
 /// Spots a model that makes the same call and gets the same answer again and again.
 struct LoopGuard {
     static let limit = 3
-    private var last = ""
+    private(set) var last = ""
     private(set) var count = 0
+    private(set) var history: [String] = [] // last up to 6 keys (newest at end)
+    private var errorHistory: [Bool] = []
 
-    /// Notes one finished call; true when it is the `limit`th identical one in a row.
-    mutating func note(name: String, arguments: String, output: String) -> Bool {
+    /// Notes one finished call; true when it is the `limit`th identical one in a row,
+    /// OR when the last 6 recorded keys form an alternating ping-pong cycle A B A B A B.
+    mutating func note(name: String, arguments: String, output: String, isError: Bool = false) -> Bool {
         let key = "\(name) \(arguments) \(output)"
+        // Update history (keep last 6, newest at end)
+        if history.count >= 6 { history.removeFirst(); errorHistory.removeFirst() }
+        history.append(key)
+        errorHistory.append(isError)
+
+        // Check for 3 identical in a row
         if key == last { count += 1 } else { last = key; count = 1 }
-        return count >= LoopGuard.limit
+
+        // Check for alternating ping-pong: last 6 keys [X, Y, X, Y, X, Y] where X != Y
+        var isAlternating = false
+        if history.count == 6 {
+            let k0 = history[0], k1 = history[1], k2 = history[2], k3 = history[3], k4 = history[4], k5 = history[5]
+            if k0 != k1 && k0 == k2 && k1 == k3 && k2 == k4 && k3 == k5 {
+                isAlternating = true
+            }
+        }
+
+        let reachedLimit = count >= LoopGuard.limit || isAlternating
+
+        // Set loopSummary when this call triggers the limit
+        if reachedLimit && (count >= LoopGuard.limit || isAlternating) {
+            if count >= LoopGuard.limit {
+                // 3 identical in a row: use the `name` parameter passed in
+                loopSummary = "repeating the same \(name) call three times in a row and getting the same result"
+            } else if isAlternating {
+                // Extract names from the first two distinct keys
+                let nameX = extractName(from: history[0])
+                let nameY = extractName(from: history[1])
+                loopSummary = "alternating between \(nameX) and \(nameY) three times in a row with the same results"
+            }
+        } else {
+            loopSummary = nil
+        }
+
+        // Set warningNote (for this step only, cleared on next note/reset):
+        // when isError is true AND (count == 2 means 2nd identical failing call in a row,
+        // OR last 4 entries form [X, Y, X, Y] with X != Y means 2nd alternating pair involving an error)
+        var shouldSetWarning = false
+        if isError && count == 2 {
+            shouldSetWarning = true
+        } else if history.count >= 4 {
+            // Check if last 4 form [X, Y, X, Y] with X != Y and either step in the pair had an error
+            let idx = history.count - 4
+            let k0 = history[idx], k1 = history[idx + 1]
+            let k2 = history[idx + 2], k3 = history[idx + 3]
+            if k0 != k1 && k0 == k2 && k1 == k3 && (errorHistory[idx + 2] || errorHistory[idx + 3]) {
+                shouldSetWarning = true
+            }
+        }
+        if shouldSetWarning {
+            warningNote = "\n[Black Team: you have repeated this failing pattern twice with the same result. Stop repeating it — read surrounding lines or try a different approach before the loop guard stops this turn.]"
+        } else {
+            warningNote = nil
+        }
+
+        return reachedLimit
     }
 
-    mutating func reset() { last = ""; count = 0 }
+    /// Extract the "name" portion from a key like "name arguments output".
+    /// Since arguments/output may contain spaces, we take the first word as the name.
+    private func extractName(from key: String) -> String {
+        let parts = key.split(separator: " ", maxSplits: 1)
+        return (parts.first.map { String($0) } ?? key)
+    }
+
+    // MARK: - State
+
+    /// Set when `note(...)` returns true, described in loopSummary.
+    private(set) var loopSummary: String?
+
+    /// Set (for that step only, cleared on the next `note(...)` or `reset()`)
+    /// when `isError` is true AND either `count == 2` (2nd identical failing call in a row)
+    /// OR the last 4 entries form `[X, Y, X, Y]` with `X != Y` (2nd alternating pair involving an error).
+    private(set) var warningNote: String?
+
+    // MARK: - Reset
+
+    mutating func reset() { last = ""; count = 0; history.removeAll(); errorHistory.removeAll(); loopSummary = nil; warningNote = nil }
 }

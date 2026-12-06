@@ -186,11 +186,21 @@ public final class Tools: @unchecked Sendable {
     private let skipRoutine: @Sendable () -> Bool
     /// True when this run must not change pages: `browser` click/click_ref/type/fill_ref/eval are rejected at dispatch time, whatever schema the model was shown.
     private let browserReadOnly: Bool
+    /// Guards overwrites of files this Tools instance has not read, and notices outside changes.
+    private let enforceReadBeforeOverwrite: Bool
+    /// Hides a repeated read of the same lines when the file has not changed in between.
+    private let dedupRepeatedReads: Bool
     private let lock = NSLock()
     private var todoItems: [TodoItem] = []
     private var stale = false
     private var modified: Set<String> = []
     private var syntaxErrors: [String: String] = [:]
+    /// sha256 of the full text this instance last read, edited or wrote at each path.
+    private var fileStamps: [String: String] = [:]
+    /// Keys of line ranges already shown in this context; one repeat is allowed per key.
+    private var generationReads: Set<String> = []
+    /// Consecutive failed `edit` attempts on each file, so a second failure can show context.
+    private var editFailures: [String: Int] = [:]
 
     public var modifiedFiles: [String] { lock.lock(); defer { lock.unlock() }; return modified.sorted() }
     public var lastSyntaxError: [String: String] { lock.lock(); defer { lock.unlock() }; return syntaxErrors }
@@ -204,6 +214,26 @@ public final class Tools: @unchecked Sendable {
     /// True once this conversation has changed files, so the next map question rebuilds the map.
     public var mapStale: Bool { lock.lock(); defer { lock.unlock() }; return stale }
     private func setStale(_ value: Bool) { lock.lock(); stale = value; lock.unlock() }
+
+    /// Starts a new generation of reads, so the same line range is shown in full again.
+    public func resetReadDedup() { lock.lock(); generationReads.removeAll(); lock.unlock() }
+
+    /// Restores baselines for files already read, edited, or written in earlier turns of the same conversation.
+    public func seedKnownPaths(fromLog entries: [String]) {
+        for entry in entries {
+            let rel: String?
+            if entry.hasPrefix("read ") {
+                rel = entry.dropFirst(5).split(separator: " ", maxSplits: 1).first.map(String.init)
+            } else if entry.hasPrefix("edit ") || entry.hasPrefix("write ") {
+                let rest = entry.hasPrefix("edit ") ? entry.dropFirst(5) : entry.dropFirst(6)
+                rel = rest.components(separatedBy: " (").first
+            } else {
+                rel = nil
+            }
+            guard let rel, !rel.isEmpty, let resolved = try? resolve(.string(rel)), let current = try? PathUtil.readText(resolved) else { continue }
+            lock.lock(); fileStamps[resolved] = sha256Hex(current); lock.unlock()
+        }
+    }
 
     /// The tools offered to the model. `map` is offered only when a graphify program and a folder for its maps were given.
     public var schemas: JSONValue {
@@ -222,7 +252,9 @@ public final class Tools: @unchecked Sendable {
     public static func findProgram(_ name: String) -> String? { lookUpProgram(name) }
 
     /// graph: the graphify executable, when installed; its map of the workspace is kept under graphDir, not in the project.
-    public init(workspace: String, artifacts: String, undoDir: String, home: String = NSHomeDirectory(), owner: String = "The user", deny: [String] = [], limit: @escaping @Sendable () -> Int = { 8000 }, ask: @escaping Ask = { _ in "deny" }, signal: CancelSignal? = nil, useRtk: Bool = true, graph: String = "", graphDir: String = "", unattended: UnattendedPermission? = nil, browserReadOnly: Bool = false, skipRoutineApprovals: @escaping @Sendable () -> Bool = { false }) throws {
+    public init(workspace: String, artifacts: String, undoDir: String, home: String = NSHomeDirectory(), owner: String = "The user", deny: [String] = [], limit: @escaping @Sendable () -> Int = { 8000 }, ask: @escaping Ask = { _ in "deny" }, signal: CancelSignal? = nil, useRtk: Bool = true, graph: String = "", graphDir: String = "", unattended: UnattendedPermission? = nil, browserReadOnly: Bool = false, skipRoutineApprovals: @escaping @Sendable () -> Bool = { false }, enforceReadBeforeOverwrite: Bool = false, dedupRepeatedReads: Bool = false) throws {
+        self.enforceReadBeforeOverwrite = enforceReadBeforeOverwrite
+        self.dedupRepeatedReads = dedupRepeatedReads
         self.unattended = unattended
         // A scheduled run has nobody watching, so the switch never applies to it.
         let attended = unattended == nil
@@ -404,9 +436,22 @@ public final class Tools: @unchecked Sendable {
         }
         if !info.isFile { throw fail("Not a file. Use list for folders.") }
         if info.size > 5 * 1024 * 1024 { throw fail("File is over 5 MB. Use search, or run with head/tail.") }
-        var all = PathUtil.splitLines(try PathUtil.readText(file))
+        let fullText = try PathUtil.readText(file), sha = sha256Hex(fullText)
+        var all = PathUtil.splitLines(fullText)
         if all.last == "" { all.removeLast() }
+        lock.lock(); fileStamps[file] = sha; editFailures[file] = 0; lock.unlock()
         let from = max(1, whole(args["start"], 1)), count = max(1, min(whole(args["lines"], 200), 2000))
+        if dedupRepeatedReads {
+            let key = "\(file):\(from):\(count):\(sha)"
+            lock.lock()
+            let seen = generationReads.contains(key)
+            if seen { generationReads.remove(key) } else { generationReads.insert(key) }
+            lock.unlock()
+            if seen {
+                let last = min(all.count, from + count - 1)
+                return ToolResult(output: "[Unchanged since earlier read in this context: \(relative(file)) lines \(from)-\(last) of \(all.count). Use the lines already shown above, or read a different line range.]", log: "read \(relative(file)) (unchanged)")
+            }
+        }
         var rows: [String] = []
         let budget = limit()
         var used = 0, last = from - 1
@@ -483,20 +528,23 @@ public final class Tools: @unchecked Sendable {
             if isMissing(error) { throw fail("No such file or folder." + typoHint(for: args["path"]?.string ?? file)) }
             throw error
         }
-        // Occurrences are counted left to right without overlap, as split() does.
-        let bytes = Data(text.utf8), needle = Data(old.utf8)
-        var count = 0, first: Range<Data.Index>?
-        var cursor = bytes.startIndex
-        while cursor < bytes.endIndex, let found = bytes.range(of: needle, in: cursor..<bytes.endIndex) {
-            if first == nil { first = found }
-            count += 1
-            cursor = found.upperBound
-        }
-        if count == 0 {
+        // Tolerant match: exact text, then line endings, indentation and typographic characters.
+        switch FuzzyEdit.match(in: text, old: old, new: next) {
+        case .identical:
+            throw fail("No changes made: `old` and `new` are identical.")
+        case .ambiguous(let count, _):
+            throw fail("`old` matches \(count) places. Include more surrounding text so it matches once.")
+        case .none:
+            let failures = lock.withLock { () -> Int in
+                let nextCount = editFailures[file, default: 0] + 1
+                editFailures[file] = nextCount
+                return nextCount
+            }
             let target = old.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty } ?? ""
             func tokens(_ value: String) -> Set<String> { Set(value.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }) }
             let wanted = tokens(target)
-            let closest = text.components(separatedBy: .newlines).enumerated().compactMap { index, line -> (Int, String, Int)? in
+            let fileLines = text.components(separatedBy: .newlines)
+            let closest = fileLines.enumerated().compactMap { index, line -> (Int, String, Int)? in
                 let trimmed = line.trimmingCharacters(in: .whitespaces)
                 guard !trimmed.isEmpty else { return nil }
                 let overlap = wanted.intersection(tokens(trimmed)).count
@@ -505,17 +553,26 @@ public final class Tools: @unchecked Sendable {
                 return score > 0 ? (index + 1, trimmed, score) : nil
             }.sorted { $0.2 == $1.2 ? $0.0 < $1.0 : $0.2 > $1.2 }.prefix(3)
             let hints = closest.map { "  L\($0.0): \(String($0.1.prefix(180)))" }.joined(separator: "\n")
-            throw fail("`old` was not found. Read the lines again and copy them exactly." + (hints.isEmpty ? "" : "\nClosest lines in file:\n" + hints))
+            var message = "`old` was not found. Read the lines again and copy them exactly."
+            if !hints.isEmpty { message += "\nClosest lines in file:\n" + hints }
+            // A second miss means copying lines is not working: show the whole neighbourhood now.
+            if failures >= 2, let bestLine = closest.first?.0 {
+                message += "\nContext around L\(bestLine):\n" + (max(1, bestLine - 6)...min(fileLines.count, bestLine + 6)).map { lineNo in
+                    "\(lineNo)|\(fileLines[lineNo - 1].prefix(200))"
+                }.joined(separator: "\n")
+            }
+            throw fail(message)
+        case .unique(let match):
+            let updated = text.replacingCharacters(in: match.range, with: match.replacement)
+            try atomicWrite(file, updated)
+            let change = try await recordChange(file: file, before: text, after: updated)
+            let updatedSha = sha256Hex(updated)
+            lock.withLock { fileStamps[file] = updatedSha; editFailures[file] = 0 }
+            setStale(true)
+            let delta = "+\(change.added) \u{2212}\(change.removed) lines"
+            let matched = match.strategy == "exact" ? "" : ", matched \(match.strategy)"
+            return ToolResult(output: "Edited \(relative(file)) (\(delta)\(matched))." + checkModified(file), log: "edit \(relative(file)) (\(delta))", change: change)
         }
-        if count > 1 { throw fail("`old` matches \(count) places. Include more surrounding text so it matches once.") }
-        var updatedBytes = bytes
-        updatedBytes.replaceSubrange(first!, with: Data(next.utf8))
-        let updated = String(decoding: updatedBytes, as: UTF8.self)
-        try atomicWrite(file, updated)
-        let change = try await recordChange(file: file, before: text, after: updated)
-        setStale(true)
-        let delta = "+\(change.added) \u{2212}\(change.removed) lines"
-        return ToolResult(output: "Edited \(relative(file)) (\(delta))." + checkModified(file), log: "edit \(relative(file)) (\(delta))", change: change)
     }
 
     private func write(_ args: [String: JSONValue]) async throws -> ToolResult {
@@ -526,8 +583,18 @@ public final class Tools: @unchecked Sendable {
         try FileManager.default.createDirectory(atPath: PathUtil.dirname(file), withIntermediateDirectories: true)
         let existed = PathUtil.exists(file)
         let before = existed ? try PathUtil.readText(file) : nil
+        if existed && enforceReadBeforeOverwrite {
+            let current = try PathUtil.readText(file)
+            if !current.isEmpty {
+                let stamp = lock.withLock { fileStamps[file] }
+                guard let stamp else { throw fail("Refused to overwrite existing file \(relative(file)) because you have not read it in this session. Read it first or use edit for targeted changes.") }
+                if stamp != sha256Hex(current) { throw fail("File \(relative(file)) was modified on disk since you last read or edited it. Read it again before overwriting.") }
+            }
+        }
         try atomicWrite(file, content)
         let change = try await recordChange(file: file, before: before, after: content)
+        let writtenSha = sha256Hex(content)
+        lock.withLock { fileStamps[file] = writtenSha; editFailures[file] = 0 }
         setStale(true)
         let bytes = content.utf8.count
         return ToolResult(output: "\(existed ? "Overwrote" : "Created") \(relative(file)) (\(bytes) bytes)." + checkModified(file), log: "write \(relative(file)) (\(bytes) bytes)", change: change)
