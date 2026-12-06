@@ -19,7 +19,7 @@
   <link rel="stylesheet" href="site.css">
   <script src="site.js" defer></script>
 </head>
-<body data-version="0.1.0-alpha.30">
+<body data-version="0.1.0-alpha.31">
 <a class="skip" href="#main">Skip to content</a>
 
 <header class="top">
@@ -52,7 +52,7 @@
   </div>
   <p class="meta">
     <span class="badge">Alpha</span>
-    Version <span data-version-text>0.1.0-alpha.30</span>.
+    Version <span data-version-text>0.1.0-alpha.31</span>.
     <a href="https://github.com/rickndanger-ctrl/black-team/releases">All releases</a>
   </p>
   <p class="note">Alpha software: expect rough edges, and read the <a href="https://github.com/rickndanger-ctrl/black-team/blob/main/docs/VERIFICATION.md">verification and known limits</a> before relying on it.</p>
@@ -112,7 +112,7 @@
 
 <section class="block" id="new" aria-labelledby="new-title">
   <h2 id="new-title">What's new</h2>
-  <p class="intro">Coming in the next release. The full list is in the <a href="https://github.com/rickndanger-ctrl/black-team/blob/main/CHANGELOG.md">changelog</a>.</p>
+  <p class="intro">New in <span data-version-text>0.1.0-alpha.31</span>. The full list is in the <a href="https://github.com/rickndanger-ctrl/black-team/blob/main/CHANGELOG.md">changelog</a>.</p>
   <ul class="rules">
     <li><strong>Lean harness launches.</strong> Claude Code, Codex, OpenCode and the other harnesses start with a much smaller first prompt, so a local model answers sooner. Claude Code's first request drops from about 13,500 tokens to about 5,500. Your project's own AGENTS.md and CLAUDE.md still apply. Your own harness settings are never changed.</li>
     <li><strong>Warm-up before a harness opens.</strong> The model is loaded and ready first, with progress on screen, so you never wait in front of a blank harness.</li>
@@ -128,8 +128,8 @@
 </section>
 
 <section class="block" id="next" aria-labelledby="next-title">
-  <h2 id="next-title">What's next</h2>
-  <p class="intro">Built and running on our own machines, and on the way to the next release. These are not in the <span data-version-text>0.1.0-alpha.30</span> download yet; the code is on <a href="https://github.com/rickndanger-ctrl/black-team/branches">GitHub</a> if you want to build it yourself.</p>
+  <h2 id="next-title">Also in this release</h2>
+  <p class="intro">Built and run on our own machines first, and now in the <span data-version-text>0.1.0-alpha.31</span> download.</p>
   <figure class="showcase">
     <img src="img/linux-lend.png" width="1414" height="420" loading="lazy" alt="The lend-memory slider on a Linux PC, set to 25 GiB in the Optimal zone, between Safe and Pushing It">
     <figcaption>A Linux PC lending 25 GiB to a Mac's cluster.</figcaption>
@@ -184,9 +184,9 @@
     <article class="card">
       <h3>Linux (x86-64)</h3>
       <ol>
-        <li>Download <code data-file="linux">black-team-<span data-version-text>0.1.0-alpha.30</span>-linux-x64.tar.gz</code> and its <code>.sha256</code> file into one folder. <a data-dl="linux" href="https://github.com/rickndanger-ctrl/black-team/releases">Open the releases page</a> if the links do not work.</li>
-        <li>Check it: <code>sha256sum -c black-team-<span data-version-text>0.1.0-alpha.30</span>-linux-x64.tar.gz.sha256</code></li>
-        <li>Extract it: <code>tar -xzf black-team-<span data-version-text>0.1.0-alpha.30</span>-linux-x64.tar.gz</code></li>
+        <li>Download <code data-file="linux">black-team-<span data-version-text>0.1.0-alpha.31</span>-linux-x64.tar.gz</code> and its <code>.sha256</code> file into one folder. <a data-dl="linux" href="https://github.com/rickndanger-ctrl/black-team/releases">Open the releases page</a> if the links do not work.</li>
+        <li>Check it: <code>sha256sum -c black-team-<span data-version-text>0.1.0-alpha.31</span>-linux-x64.tar.gz.sha256</code></li>
+        <li>Extract it: <code>tar -xzf black-team-<span data-version-text>0.1.0-alpha.31</span>-linux-x64.tar.gz</code></li>
         <li>From the extracted folder, run <code>./install.sh</code>. No administrator access is needed. Open <strong>Black Team</strong> from your applications menu, or run <code>~/.local/bin/black-team-desktop</code>.</li>
       </ol>
       <p class="small">Updating: quit the app, extract the newer archive and run its <code>./install.sh</code>. Your data stays in place. <code>black-team-desktop --rollback</code> returns to the previous release. On Ubuntu 24.04 and later the window may need a one-time sandbox step; see the <a href="https://github.com/rickndanger-ctrl/black-team/blob/main/docs/DISTRIBUTION.md">installation notes</a>.</p>
@@ -196,8 +196,8 @@
     <article class="card">
       <h3>macOS (Apple Silicon)</h3>
       <ol>
-        <li>Download <code data-file="mac">Black-Team-<span data-version-text>0.1.0-alpha.30</span>-mac-arm64.zip</code> and its <code>.sha256</code> file. <a data-dl="mac" href="https://github.com/rickndanger-ctrl/black-team/releases">Open the releases page</a> if the links do not work.</li>
-        <li>Check it: <code>shasum -a 256 -c Black-Team-<span data-version-text>0.1.0-alpha.30</span>-mac-arm64.zip.sha256</code></li>
+        <li>Download <code data-file="mac">Black-Team-<span data-version-text>0.1.0-alpha.31</span>-mac-arm64.zip</code> and its <code>.sha256</code> file. <a data-dl="mac" href="https://github.com/rickndanger-ctrl/black-team/releases">Open the releases page</a> if the links do not work.</li>
+        <li>Check it: <code>shasum -a 256 -c Black-Team-<span data-version-text>0.1.0-alpha.31</span>-mac-arm64.zip.sha256</code></li>
         <li>Unzip it and move <strong>Black Team.app</strong> to Applications. The app is signed and notarized by Apple.</li>
         <li>To use the terminal command, run once: <code>/Applications/Black\ Team.app/Contents/MacOS/black-team install-command</code></li>
       </ol>

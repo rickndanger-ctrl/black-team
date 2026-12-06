@@ -54,8 +54,10 @@ final class MemoryGuardCachedTests: XCTestCase {
     func testTheCachedTermIsWhatTheCountAdded() {
         XCTAssertEqual(SystemInfo.cachedPagesAdded(inactive: 2000, speculative: 200, purgeable: 0, external: 3000), 800)
         XCTAssertEqual(SystemInfo.cachedPagesAdded(inactive: 5000, speculative: 0, purgeable: 100, external: 3000), 0)
+        #if canImport(Darwin)
         let read = SystemInfo.memoryInfoWithCached()
         XCTAssertGreaterThanOrEqual(read.cachedBytes, 0)
         XCTAssertLessThanOrEqual(read.cachedBytes, read.info.available)
+        #endif
     }
 }

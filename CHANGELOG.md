@@ -2,7 +2,7 @@
 
 What changed in Black Team Agent, newest first. Versions match the release downloads.
 
-## Unreleased
+## 0.1.0-alpha.31 (2026-12-05)
 
 ### Lean harness launches
 
@@ -32,3 +32,4 @@ The "after" numbers include the project's small test instruction file; a long on
 - **Auto-tune judges a lending Mac against itself.** A Mac that lends its usual share of memory already sits below the safe margin, so every larger batch size used to be refused. Each size is now compared with the same Mac running the usual sizes, and is refused only if its free memory falls clearly below that (by 512 MiB or a tenth, whichever is more), it drops under 1 GiB, or its worker grows past what it lent. On a cluster your own thread count is kept, and the progress bar shows the longer time a cluster run can take.
 - **Guard-rail tests.** A test fails if any harness preset loses its lean options or drops the project's instruction files. An opt-in test starts each installed harness against a stand-in model server on this computer and fails if its first request grows past a set size, leaves out the project's `AGENTS.md`/`CLAUDE.md`, or includes the person's own instruction file or MCP server. Run it with `BLACK_TEAM_HARNESS_BUDGET=1 swift test --filter PresetGuard` in `macos/`.
 - **Memory counts cached files.** Black Team now counts the file cache a Mac can drop at once as available memory, without counting anything twice, and keeps compressed memory out so a lending Mac never swaps. The check before starting a second model still gives the same answer while another model is loaded.
+- **Overnight Rematch checks run on Linux.** The checker used zsh, which most Linux computers do not have; it now uses bash where zsh is not installed.

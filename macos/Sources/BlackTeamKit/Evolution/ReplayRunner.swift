@@ -101,14 +101,15 @@ public struct DeterministicVerifier: Sendable {
 
     public init(timeout: TimeInterval = 60) { self.timeout = timeout }
 
-    /// Runs `task.verifyCommand` via `/bin/zsh -lc` inside `workspace`.
+    /// Runs `task.verifyCommand` via `/bin/zsh -lc` (`/bin/bash -lc` where zsh is not installed) inside `workspace`.
     public func run(_ task: CapturedTask, in workspace: IsolatedWorkspace) -> VerifyResult {
         guard !task.verifyCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return VerifyResult(exitCode: -1, passed: false, outputTail: "A verify command is required.", durationSec: 0, protectedFilesUntouched: workspace.protectedFilesUntouched())
         }
         let started = Date()
         let process = Process(), pipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        // zsh where it is installed (every Mac); most Linux computers have none, so bash there, as the engine's other tools use.
+        process.executableURL = URL(fileURLWithPath: FileManager.default.isExecutableFile(atPath: "/bin/zsh") ? "/bin/zsh" : "/bin/bash")
         process.arguments = ["-lc", task.verifyCommand]
         process.currentDirectoryURL = URL(fileURLWithPath: workspace.path)
         process.standardOutput = pipe

@@ -182,6 +182,7 @@ final class TuneLiveFixesTests: XCTestCase {
         return (files, keyFile)
     }
 
+    #if canImport(Darwin)
     func testATrialLaunchUsesAFreePortWhileTheManagedAddressIsTaken() async throws {
         let (files, keyFile) = try qwen4Fixture()
         // Something (the real launch) already holds the managed port.
@@ -227,6 +228,7 @@ final class TuneLiveFixesTests: XCTestCase {
         let endpoint = try await trial.start()
         XCTAssertTrue(endpoint.contains("45377"), endpoint)
     }
+    #endif
 
     // MARK: A passing failure is not remembered
 

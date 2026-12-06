@@ -166,6 +166,8 @@ final class PresetGuardTests: XCTestCase {
         XCTAssertEqual(Set(PRESETS.map(\.id)), Set(Self.budgets.keys))
     }
 
+    // Needs the stand-in server in HarnessCapture.swift, which uses Darwin sockets: Mac only.
+    #if canImport(Darwin)
     func testFirstRequestStaysWithinBudget() throws {
         guard ProcessInfo.processInfo.environment["BLACK_TEAM_HARNESS_BUDGET"] == "1" else {
             throw XCTSkip("Starts real harnesses: set BLACK_TEAM_HARNESS_BUDGET=1 to run.")
@@ -265,6 +267,7 @@ final class PresetGuardTests: XCTestCase {
         }
         XCTAssertLessThanOrEqual(bytes, budget, "\(summary), over its budget of \(budget) bytes. Did a preset lose a lean option, or did the harness grow its prompt?")
     }
+    #endif
 
     private func git(_ dir: String, _ args: [String]) {
         let process = Process()

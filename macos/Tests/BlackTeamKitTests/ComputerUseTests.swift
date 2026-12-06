@@ -54,7 +54,7 @@ final class ComputerUseTests: XCTestCase {
         XCTAssertEqual(names, ["browser", "computer"])
         let browser = try XCTUnwrap(Tools.DESKTOP_SCHEMAS.first { $0["function"]?["name"]?.string == "browser" })
         let browserActions = browser["function"]?["parameters"]?["properties"]?["action"]?["enum"]?.array?.compactMap(\.string) ?? []
-        XCTAssertEqual(Set(browserActions), Set(["open", "read", "click", "type", "eval"]))
+        XCTAssertEqual(Set(browserActions), Set(["open", "read", "click", "type", "eval", "open_many", "tabs", "close", "search", "snapshot", "click_ref", "fill_ref"]))
         let computer = try XCTUnwrap(Tools.DESKTOP_SCHEMAS.first { $0["function"]?["name"]?.string == "computer" })
         let computerActions = computer["function"]?["parameters"]?["properties"]?["action"]?["enum"]?.array?.compactMap(\.string) ?? []
         XCTAssertTrue(computerActions.contains("list_windows"))
