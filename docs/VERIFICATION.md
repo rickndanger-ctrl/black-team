@@ -1,6 +1,6 @@
 # Portable alpha verification
 
-Version reviewed: **0.1.0-alpha.30**. This source includes the local server,
+Version reviewed: **0.1.0-alpha.31**. This source includes the local server,
 configurable harness, performance, Black Team Code, the memory vault, projects
 and optional Hermes work added for the public Black Team project. It is separate from the older machine-specific installation.
 
@@ -1097,3 +1097,42 @@ Not checked for this release: a real driven Room run (it needs a paid
 subscription or key), a service left running for days, the organization on a
 real project rather than a scratch one, the Mac app's screens, which do not
 show the new pages yet, and a computer other than the Dell.
+
+## Live follow-up — December 5, 2026 (alpha.31)
+
+The main pieces: harnesses that work on local models (lean launches for Claude
+Code, Codex, OpenCode, DeepSeek Harness, Pi and Aider, a warm-up with progress
+before a harness opens, and longer timeouts), automatic tuning on first load
+with batch sizes, cluster guests that report their free memory so tuning can
+try larger batches safely, fast-first sharing and drop handling for Instant
+Cluster, counting a Mac's cached files as available memory, and the work merged
+since alpha.30 (Ask or Bypass, the Camp desktop shell on Linux, pinned
+conversations and projects, dictation, and approval-gated mail and calendar
+actions).
+
+Checked: Linux 968 engine tests (10 skipped), Node 105, Python 32; Mac 931
+engine tests (11 skipped); no failures. Live on a two-Mac Instant Cluster
+(Qwen4-35B-A3B, one Mac hosting, one lending 5 GB): auto-tune ran by itself,
+kept the 65,536 context and the person's thread count, and chose batch 256/128;
+a 3,336-token prompt then read at 294 tokens/s against 190 with the old
+default, and Codex answered "hi" in 24.5 s; every harness answered "hi" in
+under 30 s on that cluster. With a 9B model loaded on a Mac, the check before
+starting a second model gave the same free memory as alpha.30. alpha.31
+installed over alpha.30 in a clean home kept the model and conversations; the
+command test passed and the window test passed with the tiny model. In three
+window runs, the deny step once found the Code button switched off and the
+approve step once failed because the 0.8B model did not ask to delete the
+file; every step passed in the third run. The notarized Mac app passed
+Gatekeeper and the command test with the tiny model.
+
+Found and fixed while testing: auto-tune shrank a model's context and never
+tried batch sizes on a cluster; tuning failed under a fixed cluster port; every
+batch size was refused on a guest lending its usual share; the check before a
+second model treated a loaded model's whole file as used free memory; on Linux
+the Overnight Rematch checker needed zsh, which most Linux computers do not
+have; and several new tests did not build on Linux.
+
+Not checked for this release: a real driven Room run (it needs a paid
+subscription or key), the mail and calendar actions against a real account,
+DeepSeek Harness's first-request size in its web interface, and a Linux
+computer other than the Dell.

@@ -15,7 +15,7 @@ Codex or DeepSeek — pointed strictly at your local model's endpoint. There is 
 cloud agent, no account, and no inference leaves your computer unless you choose
 a model that itself calls out.
 
-**Status: alpha, 0.1.0-alpha.30.** Source and automated tests are available for
+**Status: alpha, 0.1.0-alpha.31.** Source and automated tests are available for
 both the Linux (Electron) app and the native macOS (Swift) app; see
 [verification and known limits](docs/VERIFICATION.md).
 

@@ -1,7 +1,6 @@
 import Foundation
 #if canImport(Darwin)
 import Darwin
-#endif
 
 // Test support for PresetGuardTests: a stand-in model server on 127.0.0.1 that records every request,
 // and a runner that starts a harness in a real terminal, in a throwaway home, with only loopback
@@ -312,3 +311,5 @@ func installedHarness(_ command: String) -> String? {
     }
     return nil
 }
+
+#endif

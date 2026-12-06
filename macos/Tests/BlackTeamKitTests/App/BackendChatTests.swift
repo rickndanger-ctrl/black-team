@@ -263,7 +263,7 @@ final class BackendChatTests: XCTestCase {
         let backend = try fixture.make()
         XCTAssertThrowsError(try backend.submit(message: "  ", requestId: newID())) { assertMatch(messageOf($0), "up to 16,000") }
         XCTAssertThrowsError(try backend.submit(message: String(repeating: "x", count: 16001), requestId: newID()))
-        XCTAssertThrowsError(try backend.submit(message: "hi", kind: "other", requestId: newID())) { XCTAssertEqual(messageOf($0), "Choose Chat or Agent work.") }
+        XCTAssertThrowsError(try backend.submit(message: "hi", kind: "other", requestId: newID())) { XCTAssertEqual(messageOf($0), "Choose Chat, Agent or Personal work.") }
         XCTAssertThrowsError(try backend.submit(message: "hi", mode: "wild", requestId: newID())) { XCTAssertEqual(messageOf($0), "Choose a supported response length.") }
         XCTAssertThrowsError(try backend.submit(message: "hi", requestId: "nope")) { XCTAssertEqual(messageOf($0), "A valid request ID is required.") }
         XCTAssertThrowsError(try backend.submit(message: "hi", requestId: newID(), threadId: "bad")) { XCTAssertEqual(messageOf($0), "Invalid conversation ID.") }

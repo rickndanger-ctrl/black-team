@@ -25,7 +25,7 @@ final class PowerPackTests: XCTestCase {
     }
 
     func testSyntaxGateRepairs() async throws {
-        let fixture = EngineTests(); try fixture.setUpWithError(); defer { fixture.tearDown() }
+        let fixture = engineFixture(); try fixture.setUpWithError(); defer { fixture.tearDown() }
         let s = try fixture.setup(); let seen = Seen()
         try await fixture.run(s, fakeModel([
             Step(calls: [("write", ["path": "a.py", "content": "if True print(1)\n"])]),
@@ -38,7 +38,7 @@ final class PowerPackTests: XCTestCase {
     }
 
     func testVerifyGateRepairsAndStops() async throws {
-        let fixture = EngineTests(); try fixture.setUpWithError(); defer { fixture.tearDown() }
+        let fixture = engineFixture(); try fixture.setUpWithError(); defer { fixture.tearDown() }
         let s = try fixture.setup(); try fixture.put(s.dir + "/.blackteam.json", "{\"verify_cmd\":\"test -f pass\"}")
         try await fixture.run(s, fakeModel([
             Step(calls: [("write", ["path": "a.txt", "content": "hello"])]), Step(text: "Done."),
@@ -53,4 +53,13 @@ final class PowerPackTests: XCTestCase {
         XCTAssertTrue((t.reply["content"]?.string ?? "").contains("Verification failed (unverified)"))
         XCTAssertFalse((t.reply["content"]?.string ?? "").contains("All good"))
     }
+}
+
+/// An EngineTests used as a helper: Linux's XCTest has no plain XCTestCase() initializer.
+private func engineFixture() -> EngineTests {
+    #if os(Linux)
+    EngineTests(name: "fixture", testClosure: { _ in })
+    #else
+    EngineTests()
+    #endif
 }
