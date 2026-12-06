@@ -44,9 +44,8 @@ struct CampMain: View {
                             HStack(alignment: .top, spacing: 12) {
                                 header
                                 Spacer(minLength: 12)
-                                BlackTeamHelpButton(model: model).padding(.top, 4)
                             }
-                            ClusterLockBanner(model: model)
+                            ClusterLockBanner(model: model, showActiveRoleStatus: model.campPage != .models)
                             Banners(model: model, camp: true)
                             JobNotice(model: model)
                             if let approval = model.status?.job?.approval { DecisionCard(model: model, approval: approval) }

@@ -306,7 +306,9 @@ public final class Engine: @unchecked Sendable {
         let personalTools = PersonalTools()
         let tools = try Tools(workspace: workspace, artifacts: artifacts, undoDir: undoDir, home: home, deny: [stateDir], limit: { resultLimit.value }, ask: ask,
                               signal: stop, useRtk: useRtk, graph: mapper, graphDir: mapper.isEmpty ? "" : stateDir + "/graphs", unattended: unattended?.permission, browserReadOnly: readOnly,
-                              skipRoutineApprovals: { [approvals] in approvals.skipRoutine })
+                              skipRoutineApprovals: { [approvals] in approvals.skipRoutine },
+                              enforceReadBeforeOverwrite: !personal, dedupRepeatedReads: !personal)
+        if !personal && !memory.log.isEmpty { tools.seedKnownPaths(fromLog: memory.log) }
         // The todo list belongs to the tools; a saved one is put back through the todo tool.
         if !memory.todo.isEmpty { _ = await tools.call("todo", ["items": .array(memory.todo.map { ["text": .string($0.text), "done": .bool($0.done)] })]) }
         guard let messages = threadValue["messages"]?.array, messages.count >= 2, let request = messages[messages.count - 2]["content"]?.string else {
@@ -429,6 +431,7 @@ public final class Engine: @unchecked Sendable {
         var toolJsonRecoveries = 0
         var finalText = "", unfinished = "", stuck = ""
         var loopGuard = LoopGuard()
+        var stepsSinceTodo = 0
         var reviewing = false, changed = false
         var syntaxRepairs = 0, verifyRepairs = 0
         do {
@@ -474,6 +477,7 @@ public final class Engine: @unchecked Sendable {
                         }
                     }
                     if Engine.trim(&memory, limits.working) {
+                        tools.resetReadDedup()
                         memory.promptTokens = 0; memory.counted = 0
                         job.progress = "Trimming earlier steps\u{2026}"
                         note("Context", "Trimmed earlier steps: about \(EText.grouped(size)) \u{2192} \(EText.grouped(Engine.estimate(memory.messages) + 900)) tokens. Work log and todo kept. \(written == nil ? "No model call needed." : "A summary was written.")")
@@ -524,6 +528,7 @@ public final class Engine: @unchecked Sendable {
                 } catch {
                     // The server's count is exact and ours is an estimate; if it says too long, trim harder once.
                     if let failure = error as? ModelRequestError, failure.overflow, Engine.trim(&memory, limits.working / 2) {
+                        tools.resetReadDedup()
                         memory.promptTokens = 0; memory.counted = 0
                         note("Context", "The model reported its window was full. Trimmed further and retried.")
                         continue
@@ -633,8 +638,19 @@ public final class Engine: @unchecked Sendable {
                         : await dispatch(name, args!)
                     try checkStopped()
                     // The same call with the same arguments and the same result three times in a row is a loop. Say so, and stop the run.
-                    if loopGuard.note(name: name, arguments: item.arguments, output: outcome.output) {
-                        stuck = "I stopped because I was repeating the same \(name) call three times in a row and getting the same result, so I was going in circles. The last result was: \(EText.prefix(String(outcome.output.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first ?? ""), 200))"
+                    if loopGuard.note(name: name, arguments: item.arguments, output: outcome.output, isError: outcome.error) {
+                        stuck = "I stopped because I was \(loopGuard.loopSummary ?? "repeating the same \(name) call three times in a row and getting the same result"), so I was going in circles. The last result was: \(EText.prefix(String(outcome.output.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first ?? ""), 200))"
+                    }
+                    // Track Todo discipline
+                    if name == "todo" { stepsSinceTodo = 0 } else { stepsSinceTodo += 1 }
+                    // Build model tool output
+                    var modelToolOutput = Engine.boundedToolOutput(outcome.output, limit: limits.resultChars)
+                    // Append loop guard warning if present
+                    if let warning = loopGuard.warningNote {
+                        modelToolOutput += warning
+                    } else if !personal && changed && tools.todo.contains(where: { !$0.done }) && stepsSinceTodo >= 6 {
+                        modelToolOutput += "\n[Black Team: remember to update your `todo` list as you finish steps so progress survives context trimming.]"
+                        stepsSinceTodo = 0
                     }
                     let declined = outcome.log?.contains(" declined") == true
                     tracker.update {
@@ -645,7 +661,7 @@ public final class Engine: @unchecked Sendable {
                     if let artifact = outcome.artifact, turn.artifactCount < 100 { turn.addArtifact(artifact.json) }
                     if let log = outcome.log, !log.isEmpty { memory.log.append(log) }
                     memory.todo = tools.todo
-                    memory.messages.append(["role": "tool", "tool_call_id": .string(item.id), "content": .string(Engine.boundedToolOutput(outcome.output, limit: limits.resultChars))])
+                    memory.messages.append(["role": "tool", "tool_call_id": .string(item.id), "content": .string(modelToolOutput)])
                     var done: [String: JSONValue] = ["type": "tool_result", "name": .string(name), "output": .string(EText.prefix(redact(outcome.output), 4000)), "error": .bool(outcome.error)]
                     if let change = outcome.change {
                         var shown = change.json.object ?? [:]

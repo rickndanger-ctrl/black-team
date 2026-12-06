@@ -243,7 +243,7 @@ struct ComposerBar: View {
             composerField(key: key, kind: kind)
                 .frame(height: dynamicHeight)
                 .animation(.easeOut(duration: 0.12), value: dynamicHeight)
-                .accessibilityLabel(kind == .personal ? "Ask your local personal agent (mail, calendar, reminders, web)..." : kind == .agent ? "Describe a task for Code" : model.cloudSelected ? "Message your cloud model" : "Message your local model")
+                .accessibilityLabel(kind == .personal ? "Ask your local agent (mail, messages, calendar, reminders, web)..." : kind == .agent ? "Describe a task for Code" : model.cloudSelected ? "Message your cloud model" : "Message your local model")
             HStack(alignment: .center, spacing: 10) {
                 // Images are available in Chat and Personal.
                 if kind != .agent { filesButton }
@@ -462,7 +462,7 @@ struct ComposerBar: View {
 
     /// An image render cannot draw the AppKit text view, so it gets the same text drawn by SwiftUI.
     @ViewBuilder private func composerField(key: String, kind: ChatKind) -> some View {
-        let placeholder = kind == .personal ? "Ask your local personal agent (mail, calendar, reminders, web)..." : kind == .agent ? "Describe what you want built, checked or delivered..." : model.cloudSelected ? "Message your cloud model..." : "Message your local model..."
+        let placeholder = kind == .personal ? "Ask your local agent (mail, messages, calendar, reminders, web)..." : kind == .agent ? "Describe what you want built, checked or delivered..." : model.cloudSelected ? "Message your cloud model..." : "Message your local model..."
         let binding = Binding(get: { model.pending?.message ?? drafts.draft(key).message }, set: { drafts.set(key, message: $0) })
         if flatLayout {
             let text = binding.wrappedValue

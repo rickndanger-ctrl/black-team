@@ -192,6 +192,7 @@ struct CampSidebar: View {
                                 .lineLimit(2).truncationMode(.tail).multilineTextAlignment(.leading)
                             Text("\(item.privacy == "cloud" ? "Cloud \u{00B7} \(item.provider)" : model.cloudSelected ? "On this Mac" : model.activeCard?.name ?? model.modelName) \u{00B7} \(ChatKind(rawValue: item.kind)?.label ?? item.kind.capitalized)")
                                 .font(BTFont.mono(9)).tracking(0.5).foregroundStyle(theme.faint).padding(.top, 4)
+                                .lineLimit(1).truncationMode(.tail)
                         }
                     }
                     .foregroundStyle(selected ? theme.ink : theme.ink2)
