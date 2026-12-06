@@ -131,9 +131,14 @@ public enum SystemInfo {
                                   externalPages: Int = 0, swapTotal: Int, swapUsed: Int) -> MemoryInfo {
         let free = min(total, freePages * pageSize)
         let counted = inactivePages + speculativePages
-        let notCounted = max(0, max(0, externalPages) + max(0, purgeablePages) - counted)
+        let notCounted = cachedPagesAdded(inactive: inactivePages, speculative: speculativePages, purgeable: purgeablePages, external: externalPages)
         let available = min(total, (freePages + counted + notCounted) * pageSize)
         return MemoryInfo(total: total, available: available, free: free, used: max(0, total - available), swapTotal: swapTotal, swapUsed: min(swapTotal, swapUsed))
+    }
+
+    /// The pages `makeMemory` adds for cached files and purgeable memory beyond what inactive and speculative already hold.
+    public static func cachedPagesAdded(inactive: Int, speculative: Int, purgeable: Int, external: Int) -> Int {
+        max(0, max(0, external) + max(0, purgeable) - (inactive + speculative))
     }
 
     /// The arguments in a KERN_PROCARGS2 buffer: a 32-bit count, the program path, padding, then the arguments.
@@ -202,7 +207,11 @@ public enum SystemInfo {
                      performance: sysctlInt("hw.perflevel0.physicalcpu"), efficiency: sysctlInt("hw.perflevel1.physicalcpu"))
     }
 
-    public static func memoryInfo() -> MemoryInfo {
+    public static func memoryInfo() -> MemoryInfo { memoryInfoWithCached().info }
+
+    /// The memory figures, and how many bytes of "available" are cached files beyond the inactive list (0 when there are none or they
+    /// cannot be read). The cache term is the only part of the figure that a running model's mapped file could sit in.
+    public static func memoryInfoWithCached() -> (info: MemoryInfo, cachedBytes: Int) {
         let total = Int(ProcessInfo.processInfo.physicalMemory)
         var swapTotal = 0, swapUsed = 0
         var swap = xsw_usage()
@@ -214,13 +223,15 @@ public enum SystemInfo {
             $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { host_statistics64(mach_host_self(), HOST_VM_INFO64, $0, &count) }
         }
         guard result == KERN_SUCCESS else {
-            return MemoryInfo(total: total, available: total / 2, free: total / 2, used: total / 2, swapTotal: swapTotal, swapUsed: min(swapTotal, swapUsed))
+            return (MemoryInfo(total: total, available: total / 2, free: total / 2, used: total / 2, swapTotal: swapTotal, swapUsed: min(swapTotal, swapUsed)), 0)
         }
         let page = sysctlInt("hw.pagesize") ?? 16384
         let speculative = Int(stats.speculative_count)
-        return makeMemory(total: total, pageSize: page, freePages: max(0, Int(stats.free_count) - speculative), inactivePages: Int(stats.inactive_count),
+        let cached = cachedPagesAdded(inactive: Int(stats.inactive_count), speculative: speculative, purgeable: Int(stats.purgeable_count), external: Int(stats.external_page_count)) * page
+        let info = makeMemory(total: total, pageSize: page, freePages: max(0, Int(stats.free_count) - speculative), inactivePages: Int(stats.inactive_count),
                           purgeablePages: Int(stats.purgeable_count), speculativePages: speculative, externalPages: Int(stats.external_page_count),
                           swapTotal: swapTotal, swapUsed: swapUsed)
+        return (info, min(cached, info.available))
     }
 
     /// macOS has no public CPU temperature, so there is none to show.
