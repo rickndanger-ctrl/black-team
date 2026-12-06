@@ -118,11 +118,21 @@ public enum SystemInfo {
                        performanceCores: performance, efficiencyCores: efficiency)
     }
 
-    /// Available stands in for Linux's MemAvailable: free pages plus those the system can reuse
-    /// at once (inactive, purgeable and speculative). `freePages` excludes speculative pages.
-    public static func makeMemory(total: Int, pageSize: Int, freePages: Int, inactivePages: Int, purgeablePages: Int, speculativePages: Int, swapTotal: Int, swapUsed: Int) -> MemoryInfo {
+    /// Available stands in for Linux's MemAvailable: what the system can hand out at once without swapping or compressing anything.
+    /// That is free and speculative pages, inactive pages, and the file-backed pages (`externalPages`: cached file data, clean and
+    /// droppable) and purgeable pages (apps' volatile caches) that are not already inactive or speculative.
+    ///
+    /// The counters overlap: file-backed and purgeable pages sit on the active, inactive or speculative lists, and the kernel does not
+    /// say which. So only the part of file-backed + purgeable that cannot fit inside inactive + speculative is added: the least that
+    /// is certainly not counted yet. Nothing is counted twice, and a Mac whose cache is mostly inactive already gets all of it.
+    /// Compressed memory is left out on purpose: reclaiming it costs a decompress later, and swapping is what a lender must avoid.
+    /// `freePages` excludes speculative pages. `externalPages` is 0 where it cannot be read.
+    public static func makeMemory(total: Int, pageSize: Int, freePages: Int, inactivePages: Int, purgeablePages: Int, speculativePages: Int,
+                                  externalPages: Int = 0, swapTotal: Int, swapUsed: Int) -> MemoryInfo {
         let free = min(total, freePages * pageSize)
-        let available = min(total, (freePages + inactivePages + purgeablePages + speculativePages) * pageSize)
+        let counted = inactivePages + speculativePages
+        let notCounted = max(0, max(0, externalPages) + max(0, purgeablePages) - counted)
+        let available = min(total, (freePages + counted + notCounted) * pageSize)
         return MemoryInfo(total: total, available: available, free: free, used: max(0, total - available), swapTotal: swapTotal, swapUsed: min(swapTotal, swapUsed))
     }
 
@@ -209,7 +219,8 @@ public enum SystemInfo {
         let page = sysctlInt("hw.pagesize") ?? 16384
         let speculative = Int(stats.speculative_count)
         return makeMemory(total: total, pageSize: page, freePages: max(0, Int(stats.free_count) - speculative), inactivePages: Int(stats.inactive_count),
-                          purgeablePages: Int(stats.purgeable_count), speculativePages: speculative, swapTotal: swapTotal, swapUsed: swapUsed)
+                          purgeablePages: Int(stats.purgeable_count), speculativePages: speculative, externalPages: Int(stats.external_page_count),
+                          swapTotal: swapTotal, swapUsed: swapUsed)
     }
 
     /// macOS has no public CPU temperature, so there is none to show.

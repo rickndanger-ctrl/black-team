@@ -109,13 +109,28 @@ public struct MemoryGuard: Sendable {
     }
 }
 
-/// A process's file-backed and shared resident memory on Linux (`RssFile` + `RssShmem`), which `MemAvailable` counts as free. 0 elsewhere.
+/// A process's file-backed and shared resident memory (`RssFile` + `RssShmem` on Linux; on a Mac the resident pages of its regions
+/// that map a file), which the system's available figure counts as free. 0 where it cannot be read.
 public func reusableMemory(_ pid: Int) -> Int {
     #if os(Linux)
     guard let text = try? String(contentsOfFile: "/proc/\(pid)/status", encoding: .utf8) else { return 0 }
     var total = 0
     for line in text.split(separator: "\n") where line.hasPrefix("RssFile:") || line.hasPrefix("RssShmem:") {
         total += (Int(line.split(whereSeparator: { $0 == " " || $0 == "\t" }).dropFirst().first ?? "") ?? 0) * 1024
+    }
+    return total
+    #elseif canImport(Darwin)
+    var total = 0, address: UInt64 = 0
+    let size = Int32(MemoryLayout<proc_regionwithpathinfo>.size), page = max(4096, Int(getpagesize()))
+    // Region by region: each answer says where the next begins. Bounded, so a strange process cannot hold this up.
+    for _ in 0..<200_000 {
+        var info = proc_regionwithpathinfo()
+        guard proc_pidinfo(Int32(pid), PROC_PIDREGIONPATHINFO, address, &info, size) == size else { break }
+        let hasFile = withUnsafeBytes(of: info.prp_vip.vip_path) { $0.first != 0 }
+        if hasFile { total += Int(info.prp_prinfo.pri_pages_resident) * page }
+        let next = info.prp_prinfo.pri_address &+ info.prp_prinfo.pri_size
+        if next <= address { break }
+        address = next
     }
     return total
     #else
