@@ -316,7 +316,8 @@ public let cloudHarnessRefusal = "Agent apps use your local model. Select a loca
 
 public func launchHarness(id: String, store: Integrations, config: Config, runtime: HarnessRuntime, stateDir: String,
                           defaultWorkspace: String = AppPaths.defaultWorkspace(),
-                          searchPath: [String]? = nil, open: TerminalOpener = openInTerminal) async throws -> LaunchResult {
+                          searchPath: [String]? = nil, open: TerminalOpener = openInTerminal,
+                          warmup: HarnessWarmup? = nil) async throws -> LaunchResult {
     if config.model.source == "cloud" { throw BlackTeamError(cloudHarnessRefusal) }
     guard let item = try store.read().harnesses.first(where: { $0.id == id }) else {
         throw BlackTeamError("Configure this harness in Settings first.")
@@ -325,8 +326,19 @@ public func launchHarness(id: String, store: Integrations, config: Config, runti
     try requireExecutable(item.executable)
     if let first = item.terminal.first { try requireTerminal(first) }
     let workspace = try ensureWorkspace(config.workspace, defaultWorkspace: defaultWorkspace)
+    if let warmup {
+        // Said before anything else, so the wait is expected rather than a surprise.
+        if let estimate = firstReplyEstimate(harness: item.name, promptTokens: harnessStartupPromptTokens(preset: item.preset),
+                                             readSpeed: warmup.readSpeed) { warmup.progress(estimate) }
+        warmup.progress("Starting the model…")
+    }
     let endpoint = try await runtime.start()
     let base = modelEnvironment(config: config, runtime: runtime, endpoint: endpoint)
+    if let warmup {
+        // The model is loaded and has answered once before the harness gets the terminal: no blank screen while it loads.
+        try await warmup.run(endpoint: endpoint, model: base["BLACK_TEAM_MODEL"]!, headers: runtime.requestHeaders())
+        warmup.progress("Model ready. Opening \(item.name)…")
+    }
     let values = ["endpoint": endpoint, "model": base["BLACK_TEAM_MODEL"]!, "workspace": workspace]
     // A known harness gets the settings that point it at this model; the person's own arguments follow.
     let preset = try item.preset.map {

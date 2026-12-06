@@ -20,7 +20,7 @@ function fixture(t, compatibleNode) {
   const worker = path.join(app, 'bin', 'cluster-b12977', 'ggml-rpc-server');
   for (const dir of [scripts, runtimes, trustDir, path.dirname(worker)]) fs.mkdirSync(dir, {recursive:true});
   fs.symlinkSync(release, path.join(prefix, 'current'));
-  for (const name of ['cluster-guest.cjs', 'cluster-guest-pair.cjs', 'cluster-guest-transport.cjs', 'cluster-guest-unit.service']) {
+  for (const name of ['cluster-guest.cjs', 'cluster-guest-pair.cjs', 'cluster-guest-transport.cjs', 'cluster-guest-memory.cjs', 'cluster-guest-unit.service']) {
     fs.copyFileSync(path.join(__dirname, '../scripts', name), path.join(scripts, name));
   }
   fs.writeFileSync(worker, '', {mode:0o700});

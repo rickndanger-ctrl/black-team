@@ -4,7 +4,8 @@ import MicButton from './Dictate.jsx';
 import AgentAvatar from './AgentAvatar.jsx';
 import Markdown from './Markdown.jsx';
 import {Changes, SpeedMeter, WorkLog} from './Panels.jsx';
-import {ModelSwitch} from './Models.jsx';
+import {AutoTuneNotice, ModelSwitch} from './Models.jsx';
+import {native} from './desktop.mjs';
 import {responseActivity} from './responseActivity.mjs';
 import {api, call, post} from './http.mjs';
 import {AGENT_NAMES, CloudNotice, CloudUsage, PrivacyCard, PrivacyTag} from './Privacy.jsx';
@@ -226,6 +227,7 @@ export function Chat({status, thread, threadId, connection, onSend, onCancel, on
     {desktop && leaves && <div className="mac-chat-privacy"><PrivacyTag leaves provider={leaveProvider}/><CloudUsage thread={thread}/></div>}
     {desktop && !thread && check?.outcome === 'startsCloud' && <CloudNotice check={check}/>}
     {desktop && kind === 'agent' && !agentEngine && thread?.engine !== 'hermes' && <RunBar status={status} thread={thread} threadId={threadId} available={available} onContinue={() => deliver('Continue.', {}, false)} onError={onError} onNotice={onNotice}/>}
+    {desktop && <AutoTuneNotice optimize={status.optimize} onSkip={() => native('optimize-cancel').catch(cause => onError(cause.message))}/>}
     {desktop ? starting && <div className="notice mac-chat-starting" role="status"><span className="mac-chat-starting-dot" aria-hidden="true"/><span>{startingText}</span></div>
       : !status.setupComplete ? <div className="notice"><p>Connect a model in Black Team on your computer first.</p></div>
       : !status.runtime?.ready && !agentEngine && <div className="notice"><p>{starting ? startingText : 'Send a message to start or connect your configured local model.'}</p></div>}

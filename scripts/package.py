@@ -138,7 +138,7 @@ def build(project, runtime_zip, out, engine, guest_runtime=None):
         for name in ('main.cjs', 'preload.cjs', 'engine-client.cjs', 'dist'):
             copy_tree(project / name, app / name)
         for name in ('scripts/agent-runner.py', 'scripts/hermes-abilities.py', 'scripts/cluster-guest.cjs',
-                     'scripts/cluster-guest-pair.cjs', 'scripts/cluster-guest-transport.cjs', 'scripts/cluster-guest-unit.service',
+                     'scripts/cluster-guest-pair.cjs', 'scripts/cluster-guest-transport.cjs', 'scripts/cluster-guest-memory.cjs', 'scripts/cluster-guest-unit.service',
                      'plugins/companion-tools/__init__.py', 'plugins/companion-tools/plugin.yaml'):
             copy_tree(project / name, app / name)
         (app / 'bin').mkdir(parents=True, exist_ok=True)

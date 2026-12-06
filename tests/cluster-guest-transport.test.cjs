@@ -5,6 +5,7 @@ const { createCipheriv, createDecipheriv, createHmac, hkdfSync, randomBytes } = 
 const { once } = require('node:events');
 const net = require('node:net');
 const test = require('node:test');
+const GiB = 1024 ** 3;
 const { createGuestTransport } = require('../scripts/cluster-guest-transport.cjs');
 
 const hostNodeId = 'pinned-black-team-host';
@@ -165,4 +166,85 @@ test('rejects tampered frames and oversized lengths without forwarding data', te
   await assert.rejects(oversized.receive());
   assert.equal(receivedBytes(), 0);
   await Promise.all([transport.close(), transport.close()]);
+});
+
+// MARK: Memory channel: the paired host asks how much memory this computer has free.
+
+const sample = { totalBytes: 16 * GiB, availableBytes: 9 * GiB, rpcServerRSS: 3 * GiB, leasedBytes: 6 * GiB };
+
+async function ask(port, request = { bt: 'mem?', id: 7 }) {
+  const host = await connect(port, 3);
+  host.send(Buffer.from(typeof request === 'string' ? request : JSON.stringify(request)));
+  return host;
+}
+
+test('answers a paired host\'s memory request with the four numbers, and nothing else', testOptions, async (t) => {
+  let asked = 0;
+  const { transport } = await fixture(t, { memoryReport: () => { asked++; return sample; } });
+  const host = await ask(transport.port);
+  const answer = JSON.parse((await host.receive()).toString());
+  assert.deepEqual(answer, { bt: 'mem', id: 7, total: 16 * GiB, available: 9 * GiB, rss: 3 * GiB, leased: 6 * GiB });
+  assert.equal(asked, 1);
+  // One answer, then the connection is closed by the guest.
+  await assert.rejects(host.receive());
+});
+
+test('a memory request does not disturb a live control lease or the worker', testOptions, async (t) => {
+  const { transport, accepted } = await fixture(t, { memoryReport: () => sample, timeoutMs: 2000 });
+  const control = await connect(transport.port, 1);
+  const host = await ask(transport.port, { bt: 'mem?', id: 1 });
+  assert.equal(JSON.parse((await host.receive()).toString()).id, 1);
+  const beat = await control.receive();                 // the control channel is still beating
+  assert.equal(beat.length, 0);
+  assert.equal(accepted(), 0);                          // the worker never saw the memory connection
+  control.socket.destroy();
+});
+
+test('refuses the memory channel without the pairing secret and never reads memory for it', testOptions, async (t) => {
+  let asked = 0;
+  const { transport } = await fixture(t, { memoryReport: () => { asked++; return sample; } });
+  const wrongIdentity = await beginHandshake(transport.port, 3, 'x'.repeat(Buffer.byteLength(hostNodeId)));
+  await assert.rejects(wrongIdentity.read(1));
+  const wrongProof = await beginHandshake(transport.port, 3);
+  const challenge = await wrongProof.read(49);
+  wrongProof.socket.write(proof(Buffer.alloc(32), challenge.subarray(1, 17), wrongProof.nonceA, 'I'));
+  await assert.rejects(wrongProof.read(1));
+  assert.equal(asked, 0);
+});
+
+test('an older guest without the memory channel rejects it and keeps serving control', testOptions, async (t) => {
+  const { transport } = await fixture(t, { timeoutMs: 2000 });      // no memoryReport: the pre-existing behaviour
+  const refused = await beginHandshake(transport.port, 3);
+  await assert.rejects(refused.read(1));
+  const control = await connect(transport.port, 1);                  // the lease was never taken or harmed
+  assert.equal((await control.receive()).length, 0);
+  control.socket.destroy();
+});
+
+test('says nothing when memory cannot be read, or the request is not a memory request', testOptions, async (t) => {
+  for (const [report, request] of [
+    [() => null, { bt: 'mem?', id: 1 }],
+    [() => { throw new Error('no /proc'); }, { bt: 'mem?', id: 1 }],
+    [() => ({ ...sample, availableBytes: -1 }), { bt: 'mem?', id: 1 }],
+    [() => ({ ...sample, totalBytes: 0 }), { bt: 'mem?', id: 1 }],
+    [() => ({ ...sample, rpcServerRSS: 1.5 }), { bt: 'mem?', id: 1 }],
+    [() => sample, 'not json'],
+    [() => sample, { bt: 'other', id: 1 }],
+    [() => sample, { bt: 'mem?', id: 'seven' }],
+    [() => sample, { bt: 'mem?', id: 1, pad: 'x'.repeat(5000) }],
+  ]) {
+    const { transport } = await fixture(t, { memoryReport: report });
+    const host = await ask(transport.port, request);
+    await assert.rejects(host.receive(), undefined, JSON.stringify(request).slice(0, 40));
+  }
+});
+
+test('a silent paired host cannot hold the memory channel open', testOptions, async (t) => {
+  const { transport } = await fixture(t, { memoryReport: () => sample, timeoutMs: 150 });
+  const host = await connect(transport.port, 3);
+  await assert.rejects(host.receive());
+});
+
+test('rejects an invalid memory reader', testOptions, async () => {
+  await assert.rejects(createGuestTransport({ bindHost: '127.0.0.1', workerPort: 9, hostNodeId, secret, memoryReport: 'yes' }), TypeError);
 });

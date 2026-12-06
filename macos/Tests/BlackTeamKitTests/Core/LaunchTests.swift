@@ -145,4 +145,65 @@ final class LaunchTests: XCTestCase {
         XCTAssertEqual(suggestContext(trainingContext: 4096, bytes: GiB, totalMemory: 64 * GiB), 4096)
         XCTAssertEqual(suggestContext(trainingContext: nil, bytes: GiB, totalMemory: 64 * GiB), 32768)
     }
+
+    // MARK: Tuned batch sizes
+
+    func testQwen4ClusterUsesTunedBatchSizesAndTodaysDefaultsOtherwise() {
+        let cluster = ClusterLaunchPlan(rpcTargets: ["127.0.0.1:51021"], tensorSplit: [40, 60], totalPoolGiB: 30, perNodeAllocatedGiB: [8, 12])
+        let untuned = planLaunch(model: baseModel(), port: 5000, keyFile: "/k", help: QWEN4_CLUSTER,
+                                 appleSilicon: true, cluster: cluster, modelArchitecture: "qwen4exp")
+        XCTAssertEqual(after(untuned, "--batch-size"), "128")
+        XCTAssertEqual(after(untuned, "--ubatch-size"), "64")
+        let tuned = planLaunch(model: baseModel(), port: 5000, keyFile: "/k", help: QWEN4_CLUSTER, appleSilicon: true, cluster: cluster,
+                               modelArchitecture: "qwen4exp", batch: LaunchBatch(batch: 1024, ubatch: 512))
+        XCTAssertNil(tuned.refusal)
+        XCTAssertEqual(after(tuned, "--batch-size"), "1024")
+        XCTAssertEqual(after(tuned, "--ubatch-size"), "512")
+        // Only the two values differ: everything else is today's command line.
+        var expected = untuned.args
+        expected[expected.firstIndex(of: "--batch-size")! + 1] = "1024"
+        expected[expected.firstIndex(of: "--ubatch-size")! + 1] = "512"
+        XCTAssertEqual(tuned.args, expected)
+        XCTAssertEqual(tuned.args.filter { $0 == "--batch-size" }.count, 1)
+    }
+
+    func testCPUOnlyLaunchUsesTunedBatchSizesAndTodaysDefaultsOtherwise() {
+        let untuned = planLaunch(model: baseModel(), port: 5000, keyFile: "/k", cores: 6, help: MAINLINE)
+        XCTAssertEqual(after(untuned, "--batch-size"), "256")
+        XCTAssertEqual(after(untuned, "--ubatch-size"), "128")
+        let tuned = planLaunch(model: baseModel(), port: 5000, keyFile: "/k", cores: 6, help: MAINLINE, batch: LaunchBatch(batch: 512, ubatch: 256))
+        XCTAssertEqual(after(tuned, "--batch-size"), "512")
+        XCTAssertEqual(after(tuned, "--ubatch-size"), "256")
+        var expected = untuned.args
+        expected[expected.firstIndex(of: "--batch-size")! + 1] = "512"
+        expected[expected.firstIndex(of: "--ubatch-size")! + 1] = "256"
+        XCTAssertEqual(tuned.args, expected)
+        XCTAssertEqual(tuned.features, untuned.features)
+    }
+
+    func testTunedBatchSizesNeedTheBuildsFlagsAndASensiblePair() {
+        let noBatch = MAINLINE.replacingOccurrences(of: "-b, --batch-size N\n", with: "")
+        let plan = planLaunch(model: baseModel(), port: 5000, keyFile: "/k", cores: 6, help: noBatch, batch: LaunchBatch(batch: 512, ubatch: 256))
+        XCTAssertFalse(plan.args.contains("--batch-size"))
+        XCTAssertFalse(plan.args.contains("--ubatch-size"))
+        // A micro-batch larger than the batch is ignored: today's defaults are used.
+        let odd = planLaunch(model: baseModel(), port: 5000, keyFile: "/k", cores: 6, help: MAINLINE, batch: LaunchBatch(batch: 64, ubatch: 128))
+        XCTAssertEqual(after(odd, "--batch-size"), "256")
+        XCTAssertEqual(after(odd, "--ubatch-size"), "128")
+    }
+
+    func testPlanLaunchReadsTheSharedTunedBatchForTheModelFile() {
+        var model = baseModel()
+        model.file = "/m/launch-tests-shared-batch-\(UUID().uuidString).gguf"
+        defer { TunedBatches.shared.set(nil, for: model.file) }
+        XCTAssertEqual(after(planLaunch(model: model, port: 1, keyFile: "/k", cores: 6, help: MAINLINE), "--batch-size"), "256")
+        TunedBatches.shared.set(LaunchBatch(batch: 2048, ubatch: 512), for: model.file)
+        let tuned = planLaunch(model: model, port: 1, keyFile: "/k", cores: 6, help: MAINLINE)
+        XCTAssertEqual(after(tuned, "--batch-size"), "2048")
+        XCTAssertEqual(after(tuned, "--ubatch-size"), "512")
+        // Another model file is not affected.
+        XCTAssertEqual(after(planLaunch(model: baseModel(), port: 1, keyFile: "/k", cores: 6, help: MAINLINE), "--batch-size"), "256")
+        TunedBatches.shared.set(nil, for: model.file)
+        XCTAssertEqual(after(planLaunch(model: model, port: 1, keyFile: "/k", cores: 6, help: MAINLINE), "--batch-size"), "256")
+    }
 }

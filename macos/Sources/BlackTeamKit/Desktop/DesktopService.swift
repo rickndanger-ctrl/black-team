@@ -65,6 +65,8 @@ public final class DesktopService: @unchecked Sendable {
         // An organization that was running when Black Team last closed carries on (Org/OrgLoop.swift). Only the Black Team that holds the
         // engine runs the model, so only it picks tickets up: the window when it is open alone, the background service when it runs.
         if backend.engineLock.isHeld, backend.orgAnyRunning() { backend.orgStartLoop() }
+        // The first time a model loads on this computer it is tuned for it, with a notice and a Skip (Runtime/AutoTune.swift).
+        backend.startAutoTune()
         return JSONValue.object(ready).text()
     }
 

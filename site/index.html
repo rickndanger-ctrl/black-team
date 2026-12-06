@@ -28,6 +28,7 @@
     <div class="nav-links">
       <a href="#watch">Watch</a>
       <a href="#what">What it does</a>
+      <a href="#new">What's new</a>
       <a href="#next">What's next</a>
       <a href="#privacy">Privacy</a>
       <a href="#install">Install</a>
@@ -107,6 +108,22 @@
       <p><code>black-team</code> starts a session in a terminal, or asks one question with <code>black-team -p</code>, using the same local models and settings as the app.</p>
     </article>
   </div>
+</section>
+
+<section class="block" id="new" aria-labelledby="new-title">
+  <h2 id="new-title">What's new</h2>
+  <p class="intro">Coming in the next release. The full list is in the <a href="https://github.com/rickndanger-ctrl/black-team/blob/main/CHANGELOG.md">changelog</a>.</p>
+  <ul class="rules">
+    <li><strong>Lean harness launches.</strong> Claude Code, Codex, OpenCode and the other harnesses start with a much smaller first prompt, so a local model answers sooner. Claude Code's first request drops from about 13,500 tokens to about 5,500. Your project's own AGENTS.md and CLAUDE.md still apply. Your own harness settings are never changed.</li>
+    <li><strong>Warm-up before a harness opens.</strong> The model is loaded and ready first, with progress on screen, so you never wait in front of a blank harness.</li>
+    <li><strong>Longer timeouts.</strong> A long prompt on a slow computer no longer times out.</li>
+    <li><strong>Automatic tuning on first load.</strong> Black Team tunes a model's settings for your hardware the first time it loads. You can skip it.</li>
+    <li><strong>Safer batch tuning on clusters.</strong> A computer lending its memory tells the host how much it has free, so auto-tune can try larger batch sizes without squeezing it, and stops if it runs low.</li>
+    <li><strong>Clusters share the model fast-first and recover from a drop.</strong> New installs fill fast machines first, and if the model stops or a computer leaves, Black Team tells you and reloads on what is left.</li>
+    <li><strong>Auto-tune keeps your context.</strong> Tuning never lowers a model's context, tries batch sizes on a cluster, and retries later if it failed for a passing reason.</li>
+    <li><strong>Auto-tune no longer refuses a lending Mac for sitting at its usual level.</strong> Larger batch sizes are compared with the same Mac running the usual sizes, so a Mac lending its normal share can now get them.</li>
+    <li><strong>Guard-rail tests.</strong> Tests catch a harness launch that loses its lean options or grows its first prompt.</li>
+  </ul>
 </section>
 
 <section class="block" id="next" aria-labelledby="next-title">
