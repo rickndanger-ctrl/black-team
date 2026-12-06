@@ -29,7 +29,6 @@ extension Fmt {
 extension AppModel {
     static let paceWords: [(id: String, title: String, detail: String)] = [
         ("fast", "Fast", "Quick replies, thinking off"),
-        ("balanced", "Balanced", "Everyday coding and reasoning"),
         ("deep", "Deep", "More time for difficult tasks"),
         ("extended", "Extended", "Longest reasoning budget"),
     ]

@@ -15,6 +15,12 @@ final class ClusterViewModel: ObservableObject {
     @Published var lendGiB: Double = 0
     @Published var keepAwakeToggle = false
     @Published var autoReclusterToggle = true
+    /// Host choice, kept between launches: fill this Mac and GPU guests first, and give CPU-only guests the overflow.
+    /// On unless the person turned it off: an unset key means a new install, which gets the default.
+    @Published var fastFirstToggle = ClusterFillPreference.fastFirst() {
+        didSet { UserDefaults.standard.set(fastFirstToggle, forKey: ClusterFillPreference.key) }
+    }
+    private var fillOrder: ClusterFillOrder { fastFirstToggle ? .fastFirst : .proportional }
     @Published var pairingEntry = ""
     @Published var introduceCode: String?
 
@@ -86,7 +92,7 @@ final class ClusterViewModel: ObservableObject {
     func cancelCommitment() { commitmentTarget = nil }
 
     /// "Lock In & Cluster" from the commitment sheet.
-    func confirmCommitment(contextSize: Int, modelGiB: Double) async {
+    func confirmCommitment(model: PublicModelConfig?) async {
         guard let target = commitmentTarget else { return }
         commitmentTarget = nil
         switch target {
@@ -94,9 +100,13 @@ final class ClusterViewModel: ObservableObject {
             let peers = snapshot.discoveredPeers.filter { selectedPeerIds.contains($0.nodeId) }
             guard let coordinator else { return }
             await run {
+                guard let model else { throw BlackTeamError("Choose a local GGUF model before clustering.") }
+                let budget = try await Task.detached { try ClusterModelBudget(model) }.value
                 let rpcTargets = try await self.reservedRPCTargets(for: peers)
-                try await coordinator.confirmAndStartHostCluster(selectedPeers: peers, rpcTargets: rpcTargets, contextSize: contextSize,
-                                                                  modelGiB: modelGiB, hostSafeGiB: self.localHostBudgetGiB, commitmentAcknowledged: true)
+                try await coordinator.confirmAndStartHostCluster(selectedPeers: peers, rpcTargets: rpcTargets, contextSize: model.context,
+                                                                  modelGiB: budget.weightsGiB, hostSafeGiB: self.localHostBudgetGiB,
+                                                                  commitmentAcknowledged: true, lazyQwen4: budget.lazyQwen4,
+                                                                  fillOrder: self.fillOrder)
             }
         case .guest:
             guard let coordinator else { return }
@@ -115,9 +125,13 @@ final class ClusterViewModel: ObservableObject {
         return targets
     }
 
+    /// "Uncluster & Reload": the model is started again on this Mac alone only if it fits here; otherwise a plain message.
     func stopHosting() async {
         guard let coordinator else { return }
-        await coordinator.stopHostCluster()
+        notice = nil
+        error = nil
+        let outcome = await coordinator.unclusterAndReload()
+        if case .needsCluster = outcome { notice = outcome.message } else if case .failed = outcome { error = outcome.message }
     }
 
     func stopLending() async {
@@ -164,9 +178,15 @@ final class ClusterViewModel: ObservableObject {
         await coordinator.dismissDisconnectedPeerNotice()
     }
 
-    func reloadOnRemainingDevices(contextSize: Int, modelGiB: Double) async {
+    func reloadOnRemainingDevices(model: PublicModelConfig?) async {
         guard let coordinator else { return }
-        await run { try await coordinator.reloadOnRemainingDevices(contextSize: contextSize, modelGiB: modelGiB, hostSafeGiB: self.localHostBudgetGiB) }
+        await run {
+            guard let model else { throw BlackTeamError("Choose a local GGUF model before clustering.") }
+            let budget = try await Task.detached { try ClusterModelBudget(model) }.value
+            try await coordinator.reloadOnRemainingDevices(contextSize: model.context, modelGiB: budget.weightsGiB,
+                                                            hostSafeGiB: self.localHostBudgetGiB, lazyQwen4: budget.lazyQwen4,
+                                                            fillOrder: self.fillOrder)
+        }
     }
 
     func openLocalNetworkSettings() {

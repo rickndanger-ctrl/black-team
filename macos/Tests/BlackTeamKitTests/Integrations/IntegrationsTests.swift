@@ -163,15 +163,44 @@ final class PresetsTests: XCTestCase {
     func testEveryPresetBuildsAndFilesArePrivate() throws {
         let state = makeTemporaryFolder(self)
         let values = PresetValues(endpoint: "http://127.0.0.1:1234/v1", model: "m", key: "k", context: 8192, name: "M")
-        for item in PRESETS { _ = try applyPreset(item.id, values, stateDir: state) }
+        for item in PRESETS { _ = try applyPreset(item.id, values, stateDir: state, configHome: state + "/config") }
         XCTAssertEqual(PRESETS.map(\.command), ["claude", "codex", "pi", "opencode", "dsh", "aider"])
         let claude = try applyPreset("claude", values, stateDir: state)
         XCTAssertEqual(claude.env["ANTHROPIC_BASE_URL"], "http://127.0.0.1:1234")
         XCTAssertEqual(claude.env["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"], "1")
         XCTAssertEqual(claude.env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"], "2048")
-        XCTAssertEqual(try applyPreset("aider", values, stateDir: state).args, ["--openai-api-base", "http://127.0.0.1:1234/v1", "--model", "openai/m"])
+        // A cold read of a long prompt at a slow local speed must not time out: 6 h to the first byte, as for the whole request.
+        XCTAssertEqual(claude.env["API_TIMEOUT_MS"], "21600000")
+        XCTAssertEqual(claude.env["CLAUDE_STREAM_FIRST_BYTE_TIMEOUT_MS"], "21600000")
+        // Every preset launches lean: no personal instruction files, memory, plugins, skills, MCP servers or web search.
+        XCTAssertEqual(claude.args, ["--tools", "Bash,Edit,Read,Write", "--strict-mcp-config"])
+        for name in ["CLAUDE_CODE_DISABLE_AUTO_MEMORY", "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL"] {
+            XCTAssertEqual(claude.env[name], "1", name)
+        }
+        XCTAssertEqual(claude.env["ENABLE_CLAUDEAI_MCP_SERVERS"], "false")
+        let codex = try applyPreset("codex", values, stateDir: state)
+        XCTAssertEqual(codex.env["CODEX_HOME"], state + "/harnesses/codex")
+        XCTAssertEqual(mode(state + "/harnesses/codex"), 0o700)
+        for pair in ["web_search=\"disabled\"", "skills.include_instructions=false", "features.plugins=false",
+                     "features.apps=false", "features.multi_agent=false", "features.memories=false", "features.hooks=false",
+                     "analytics.enabled=false", "check_for_update_on_startup=false"] {
+            XCTAssertTrue(codex.args.contains(pair), pair)
+        }
+        XCTAssertEqual(Set(codex.args.enumerated().filter { $0.offset % 2 == 0 }.map(\.element)), ["-c"])
+        let pi = try applyPreset("pi", values, stateDir: state)
+        XCTAssertEqual(pi.args, ["--provider", "black-team", "--model", "m", "--no-skills", "--no-extensions", "--no-prompt-templates"])
+        let aider = try applyPreset("aider", values, stateDir: state)
+        XCTAssertEqual(aider.args, ["--openai-api-base", "http://127.0.0.1:1234/v1", "--model", "openai/m",
+                                    "--map-tokens", "0", "--no-detect-urls",
+                                    "--disable-playwright", "--no-analytics", "--no-check-update", "--no-show-release-notes",
+                                    "--timeout", "21600"])
         let patch = try JSONValue.parse(Data(contentsOf: URL(fileURLWithPath: state + "/harnesses/dsh/black-team.patch.json")))
-        XCTAssertEqual(patch.array!.filter { $0["disabled"] == true }.map { $0["id"]!.string! }, ["llm-deepseek", "llm-deepseek-account", "session-title-llm"])
+        XCTAssertEqual(patch.array!.filter { $0["disabled"] == true }.map { $0["id"]!.string! },
+                       ["llm-deepseek", "llm-deepseek-account", "session-title-llm", "web-search-deepseek", "session-telemetry-otel"])
+        XCTAssertEqual(patch.array!.first { $0["id"] == "agent-presets" }?["config"]?["default"], "minimal")
+        let dshProvider = patch.array!.first { $0["id"] == "llm-pi-ai" }?["config"]?["providers"]?["black-team"]
+        XCTAssertEqual(dshProvider?["timeoutMs"], 21600000)
+        XCTAssertEqual(dshProvider?["streamIdleTimeoutMs"], 21600000)
         let dsh = try applyPreset("dsh", values, stateDir: state)
         XCTAssertEqual(dsh.args, ["--profile", "web", "--patch", state + "/harnesses/dsh/black-team.patch.json", "--port", "0"])
         XCTAssertTrue(dsh.opensLocalPage)
@@ -186,8 +215,19 @@ final class PresetsTests: XCTestCase {
         #endif
         XCTAssertTrue(script.contains("opening the default browser"))
         XCTAssertTrue(launchScript(workspace: "/tmp/w", environment: [:], executable: "/x/pi", args: []).contains("\nexec '/x/pi'"))
-        let opencode = try JSONValue.parse(try applyPreset("opencode", values, stateDir: state).env["OPENCODE_CONFIG_CONTENT"]!)
+        let opencodeEnv = try applyPreset("opencode", values, stateDir: state, configHome: state + "/config").env
+        let opencode = try JSONValue.parse(opencodeEnv["OPENCODE_CONFIG_CONTENT"]!)
         XCTAssertEqual(opencode["model"], "black-team/m")
+        XCTAssertEqual(opencode["small_model"], "black-team/m")
+        XCTAssertEqual(opencode["enabled_providers"], ["black-team"])
+        XCTAssertEqual(opencode["share"], "disabled")
+        XCTAssertEqual(opencode["autoupdate"], false)
+        XCTAssertEqual(opencode["tools"]?["webfetch"], false)
+        XCTAssertNil(opencode["tools"]?["bash"])
+        for name in ["OPENCODE_DISABLE_CLAUDE_CODE", "OPENCODE_DISABLE_EXTERNAL_SKILLS",
+                     "OPENCODE_DISABLE_AUTOUPDATE", "OPENCODE_DISABLE_MODELS_FETCH", "OPENCODE_DISABLE_DEFAULT_PLUGINS", "OPENCODE_PURE"] {
+            XCTAssertEqual(opencodeEnv[name], "1", name)
+        }
         XCTAssertThrowsError(try applyPreset("nope", PresetValues(), stateDir: state)) { XCTAssertTrue("\($0)".contains("does not know")) }
     }
 }

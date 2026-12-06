@@ -1,0 +1,149 @@
+/* The desktop conversation follows Black Team’s native ChatPage and ComposerBar. */
+.mac-chat { min-width: 0; }
+.mac-chat .conversation { min-height: 120px; padding: 11px 2px 22px; }
+.mac-chat .chat-empty {
+  max-width: none;
+  height: auto;
+  min-height: 0;
+  gap: 0;
+  padding: 64px 20px;
+  justify-content: flex-start;
+}
+.mac-chat .chat-empty h2 { color: var(--accent); font: 500 22px/1.4 var(--font-body); letter-spacing: -.4px; }
+.mac-chat-mascot { display: block; flex: none; object-fit: contain; user-select: none; }
+.mac-chat-mascot.is-active { filter: drop-shadow(0 0 8px var(--warn)); }
+.mac-chat .chat-empty .mac-chat-mascot { margin-bottom: 14px; }
+.mac-chat-starters { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; margin-top: 16px; }
+.mac-chat-starters button {
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11px;
+}
+.mac-chat-starters button:hover:not(:disabled) { color: var(--ink); border-color: var(--line-2); }
+
+.mac-chat .message { max-width: none; margin: 6px 0; }
+.mac-chat .message.assistant {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr);
+  align-items: start;
+  gap: 11px;
+  padding-block: 8px;
+}
+.mac-chat .message.assistant .mac-chat-mascot { margin-top: 1px; }
+.mac-chat .message.user {
+  width: fit-content;
+  max-width: min(480px, calc(100% - 80px));
+  margin-left: auto;
+  padding: 10px 15px;
+  border: 0;
+  border-radius: 18px;
+}
+.mac-chat .message.user .message-images { margin: 10px 0 0; }
+.mac-chat-turn-activity { display: block; margin-bottom: 10px; color: var(--muted); font: 11px/1.5 var(--font-mono); }
+.mac-chat .response-status { display: flex; align-items: center; gap: 11px; margin: 6px 0; padding: 12px 0; }
+.mac-chat .message .remember { display: inline-block; opacity: 0; }
+.mac-chat .message:hover .remember, .mac-chat .remember:focus-visible { opacity: 1; }
+@media (hover: none) { .mac-chat .remember { opacity: 1; } }
+
+.mac-chat-privacy { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+.mac-chat .mac-chat-starting {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-shrink: 0;
+  margin-bottom: 16px;
+  padding: 13px 17px;
+  border-color: color-mix(in srgb, var(--accent) 35%, transparent);
+  background: var(--surface-2);
+  color: var(--muted);
+  font: 500 11.5px/1.5 var(--font-mono);
+}
+.mac-chat-starting-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--warn); animation: mac-chat-pulse 1.6s ease-in-out infinite alternate; }
+@keyframes mac-chat-pulse { to { opacity: .35; } }
+@media (prefers-reduced-motion: reduce) { .mac-chat-starting-dot { animation: none; } }
+
+.mac-chat .composer, .mac-chat-connect {
+  flex-shrink: 0;
+  width: 100%;
+  max-width: none;
+  margin: 10px 0 0;
+  border: 1px solid var(--line);
+  border-radius: 24px;
+  background: var(--surface);
+  box-shadow: var(--shadow);
+}
+.mac-chat .composer { flex-direction: column; gap: 8px; padding: 12px 18px; }
+.mac-chat .composer:focus-within { border-color: var(--line-2); box-shadow: var(--shadow); }
+.mac-chat .composer textarea {
+  display: block;
+  width: 100%;
+  flex: none;
+  min-height: 32px;
+  max-height: 168px;
+  field-sizing: content;
+  padding: 4px 6px;
+  caret-color: var(--accent);
+}
+.mac-chat-composer-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; min-height: 32px; }
+.mac-chat-composer-context, .mac-chat-composer-options { display: flex; align-items: center; min-width: 0; gap: 8px; }
+.mac-chat-composer-options { flex: 1; justify-content: flex-end; }
+.mac-chat-composer-context:empty { display: none; }
+.mac-chat-composer-context .project-chip { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mac-chat-composer-options :is(select, .model-switch, small) {
+  min-width: 0;
+  max-width: 220px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--ink-2);
+  font: 500 12px/26px var(--font-body);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mac-chat .composer :is(.picture-button, .mic) {
+  flex: none;
+  align-self: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  color: var(--muted);
+}
+.mac-chat .composer :is(.picture-button, .mic):hover:not(:disabled) { color: var(--ink); }
+.mac-chat .composer .mic.on { color: var(--warn); border-color: var(--warn-line); }
+.mac-chat .composer .mac-chat-send {
+  display: grid;
+  place-items: center;
+  align-self: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--btn-primary-bg);
+  color: var(--btn-primary-ink);
+}
+.mac-chat .mac-chat-send:not(:disabled):hover { background: var(--btn-primary-hover); }
+.mac-chat .mac-chat-send svg { transform: rotate(-90deg); }
+.mac-chat .mac-chat-stop-mark { display: block; width: 10px; height: 10px; border-radius: 1px; background: currentColor; }
+.mac-chat-connect { display: flex; align-items: center; gap: 14px; padding: 14px 18px; border-color: color-mix(in srgb, var(--accent) 35%, transparent); }
+.mac-chat-connect strong { display: block; margin-bottom: 3px; font-size: 14px; font-weight: 600; }
+.mac-chat-connect p { color: var(--muted); font-size: 11.5px; }
+.mac-chat-connect .primary { margin-left: auto; }
+.mac-chat .composer-note { max-width: none; margin: 10px 0 0; letter-spacing: .4px; font-size: 9px; }
+
+@media (max-width: 760px) {
+  .mac-chat .chat-empty { padding-block: 44px; }
+  .mac-chat .message.user { max-width: min(480px, calc(100% - 28px)); }
+  .mac-chat .composer textarea { min-height: 32px; }
+  .mac-chat-composer-options :is(.model-switch, small) { max-width: min(30vw, 160px); }
+  .mac-chat .composer .mac-chat-stop-mark, .mac-chat .composer .mac-chat-send span { display: block; }
+  .mac-chat-connect { flex-wrap: wrap; }
+}

@@ -49,9 +49,11 @@ struct AppCommands: Commands {
     }
 }
 
-/// Quits when the window closes and makes sure no model server is left running.
+/// Closes with the window when there is no scheduled work. A full quit stops the model server.
 final class AppDelegate: NSObject, NSApplicationDelegate {
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        !AppModel.shared.hasEnabledLocalSchedules
+    }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         Task { @MainActor in

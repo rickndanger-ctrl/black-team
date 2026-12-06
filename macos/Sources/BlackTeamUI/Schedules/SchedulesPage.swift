@@ -128,8 +128,12 @@ struct SchedulesPage: View {
             if !item.command.isEmpty { Text(item.command).font(BTFont.mono(11)).foregroundStyle(theme.muted).textSelection(.enabled) }
             if item.isWaiting {
                 HStack {
-                    if item.kind == "note" { Button("Dismiss") { model.dismissInboxNote(id: item.id) }.buttonStyle(.btSecondary) }
-                    else {
+                    if item.kind == "note" {
+                        if let threadID = item.threadId {
+                            Button("Open report") { model.openThread(threadID) }.buttonStyle(.btPrimary)
+                        }
+                        Button("Dismiss") { model.dismissInboxNote(id: item.id) }.buttonStyle(.btSecondary)
+                    } else {
                         Button("Approve") { model.answerInbox(id: item.id, approve: true) }.buttonStyle(.btPrimary)
                         Button("Deny") { model.answerInbox(id: item.id, approve: false) }.buttonStyle(.btSecondary)
                     }

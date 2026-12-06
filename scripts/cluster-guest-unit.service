@@ -1,0 +1,22 @@
+# black-team-linux-cluster-v1
+[Unit]
+Description=Black Team Instant Cluster Linux guest
+After=network-online.target
+StartLimitIntervalSec=180
+StartLimitBurst=5
+
+[Service]
+Type=notify
+NotifyAccess=all
+ExecStart=:@RUNTIME@ @GUEST@ run
+Restart=on-failure
+RestartSec=10
+TimeoutStartSec=25
+KillMode=control-group
+MemoryMax=@MEMORY_MAX@M
+MemorySwapMax=0
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

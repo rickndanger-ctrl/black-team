@@ -265,13 +265,19 @@ extension Backend {
         }
     }
 
-    /// Starts the model if needed and opens the app in a terminal, pointed at it.
-    public func launch(harness id: String) async throws -> LaunchResult {
+    /// Starts the model if needed and opens the app in a terminal, pointed at it. The model is always warmed up first (loaded and
+    /// answering once), so the app never sits blank while it loads; `progress` hears each plain step on the way.
+    public func launch(harness id: String, progress: @escaping @Sendable (String) -> Void = { _ in }) async throws -> LaunchResult {
         // Agent apps are pointed at the local model; none is launched against a cloud one for now.
         if try configStore.read().model.source == "cloud" { throw BlackTeamError(cloudHarnessRefusal) }
         return try await exclusive {
             if isBusy { throw BlackTeamError("Wait for the current task before launching another harness.") }
-            return try await launchHarness(id: id, store: integrations, config: try configStore.read(), runtime: harness, stateDir: dataFolder, open: terminal)
+            let config = try configStore.read()
+            // The prompt reading speed this computer measured for the model (Tune), if any: only for the up-front estimate.
+            let measured = tuning.entry(keyOf(config.model))?.speed.promptTokensPerSecond
+            let warmup = HarnessWarmup(fetch: fetch, stream: stream, readSpeed: (measured ?? 0) > 0 ? measured : nil, progress: progress)
+            return try await launchHarness(id: id, store: integrations, config: config, runtime: harness, stateDir: dataFolder, open: terminal,
+                                           warmup: warmup)
         }
     }
 

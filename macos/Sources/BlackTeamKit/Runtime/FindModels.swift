@@ -81,7 +81,11 @@ public struct FileDescription: Equatable, Sendable {
 public struct MemoryFigures: Equatable, Sendable {
     public var total: Int
     public var free: Int
-    public init(total: Int, free: Int) { self.total = total; self.free = free }
+    /// Of `free`, the bytes that are cached files beyond the inactive list: the most of a running model's mapped file that `free` can
+    /// contain on a Mac, where a model's mapping is mostly held by the graphics chip and was never counted. Nil where `free` counts
+    /// all of a process's file pages (Linux's MemAvailable): then all of them are taken off.
+    public var cachedFile: Int?
+    public init(total: Int, free: Int, cachedFile: Int? = nil) { self.total = total; self.free = free; self.cachedFile = cachedFile }
 }
 
 /// What the file says about itself, for a good name and a context that fits.

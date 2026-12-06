@@ -19,8 +19,7 @@ import Musl
 
 // MARK: - Guest RPC process (loopback only)
 
-/// Launches `llama-rpc-server` bound strictly to 127.0.0.1, with no cache flag, so no model bytes
-/// are ever written to the guest's disk or exposed off-loopback.
+/// Launches the llama.cpp RPC worker, including builds named `ggml-rpc-server`, on 127.0.0.1 without a disk cache.
 public actor GuestRPCProcess {
     private let executable: String
     private let port: Int
@@ -146,7 +145,7 @@ private struct ClusterTunnelHandshakeEx: Sendable {
 /// node, or a wrong proof, closes without sending the `0x01` accept byte and without touching anything else.
 private func clusterResponderHandshake(_ connection: NWConnection, secretLookup: (String) async -> Data?) async throws -> ClusterTunnelHandshakeEx {
     let header = try await clusterReceiveExact(connection, count: 3)
-    guard header[0] == 0xC1, header[1] == 1 || header[1] == 2 else { throw ClusterTunnelError.malformed }
+    guard header[0] == 0xC1, header[1] == 1 || header[1] == 2 || header[1] == clusterMemoryChannel else { throw ClusterTunnelError.malformed }
     let channel = header[1]
     let idLength = Int(header[2])
     let idBytes = try await clusterReceiveExact(connection, count: idLength)
@@ -162,6 +161,13 @@ private func clusterResponderHandshake(_ connection: NWConnection, secretLookup:
     guard initiatorTag == clusterHMAC(secret: secret, [nonceB, nonceA, Data("I".utf8)]) else { throw ClusterTunnelError.mismatch }
     return ClusterTunnelHandshakeEx(sessionKey: clusterSessionKey(secret: secret, nonceA: nonceA, nonceB: nonceB), nodeId: nodeId, channel: channel)
 }
+
+/// The third handshake channel: a short-lived connection on which the paired host asks for this Mac's memory and gets one answer.
+/// It uses the same pairing secret and handshake as the control and data channels, but never touches the control lease, the heartbeat or
+/// the RPC data streams. A guest from before this channel existed rejects the unknown channel byte at the handshake and closes, leaving its
+/// lease untouched; that is how an older guest stays unreadable without any harm. Answers carry no more than the four numbers of
+/// `GuestMemoryReport`.
+let clusterMemoryChannel: UInt8 = 3
 
 /// A sealed, length-framed message over the tunnel. An empty plaintext is a heartbeat ping.
 private func clusterSendFrame(_ connection: NWConnection, plaintext: Data, key: SymmetricKey) async throws {
@@ -222,6 +228,7 @@ public actor GuestRPCTunnel {
     private let heartbeatInterval: TimeInterval
     private let disconnectTimeout: TimeInterval
     private let onPeerDisconnected: @Sendable (String, String) -> Void
+    private let memoryReport: (@Sendable () -> GuestMemoryReport?)?
     private let queue = DispatchQueue(label: "black-team.cluster.guest-tunnel")
     private var listener: NWListener?
     private var controlConnection: NWConnection?
@@ -232,9 +239,13 @@ public actor GuestRPCTunnel {
     private var tasks: [Task<Void, Never>] = []
     private var boundPort = 0
 
+    /// `memoryReport`: this Mac's own memory, answered to the paired host that asks on the memory channel. Nil closes that channel
+    /// unanswered, which a host sees exactly as an older guest.
     public init(port: Int, trustStore: ClusterTrustStore, backendHost: String = "127.0.0.1", backendPort: Int,
                 heartbeatInterval: TimeInterval = 2, disconnectTimeout: TimeInterval = 15,
+                memoryReport: (@Sendable () -> GuestMemoryReport?)? = nil,
                 onPeerDisconnected: @escaping @Sendable (String, String) -> Void = { _, _ in }) {
+        self.memoryReport = memoryReport
         self.trustStore = trustStore; self.backendHost = backendHost; self.backendPort = backendPort
         self.heartbeatInterval = heartbeatInterval; self.disconnectTimeout = disconnectTimeout; self.onPeerDisconnected = onPeerDisconnected
         self.boundPort = port
@@ -275,6 +286,11 @@ public actor GuestRPCTunnel {
                 Task { await self?.handleControlClosed(connection, reason: reason) }
             }
             let handshake = try await clusterResponderHandshake(connection) { [trustStore] nodeId in await trustStore.sharedSecret(nodeId: nodeId) }
+            if handshake.channel == clusterMemoryChannel {
+                await answerMemory(connection, key: handshake.sessionKey)
+                connection.cancel()
+                return
+            }
             if handshake.channel == 1 {
                 guard controlConnection == nil else { connection.cancel(); return }
                 controlConnection = connection
@@ -291,6 +307,20 @@ public actor GuestRPCTunnel {
             if controlConnection === connection { controlConnection = nil }
             connection.cancel()
         }
+    }
+
+    /// One request, one answer, then the caller closes. Only a host that proved the pairing secret gets this far. A request that does not
+    /// arrive within five seconds, or is not a memory request, gets nothing.
+    private func answerMemory(_ connection: NWConnection, key: SymmetricKey) async {
+        guard let report = memoryReport?() else { return }
+        let reader = Task { () -> UInt64? in
+            guard let frame = try? await clusterReceiveFrame(connection, key: key), case .memoryRequest(let id)? = ClusterControlMessage.parse(frame) else { return nil }
+            return id
+        }
+        let timer = Task { try? await Task.sleep(nanoseconds: 5_000_000_000); connection.cancel() }
+        defer { timer.cancel() }
+        guard let id = await reader.value else { return }
+        try? await clusterSendFrame(connection, plaintext: ClusterControlMessage.memoryReport(id: id, report).encoded(), key: key)
     }
 
     private func attachDataStream(tunnel: NWConnection, key: SymmetricKey) async throws {
@@ -392,6 +422,7 @@ public actor HostRPCTunnel {
     private var disconnectFired = false
     private var tasks: [Task<Void, Never>] = []
     private var boundPort: Int
+    private var nextRequestId: UInt64 = 1
 
     public init(localProxyPort: Int, guestHost: String, guestPort: Int, nodeId: String, peerNodeId: String, sharedSecret: Data,
                 heartbeatInterval: TimeInterval = 2, disconnectTimeout: TimeInterval = 15,
@@ -499,6 +530,34 @@ public actor HostRPCTunnel {
         await handleClosed(reason: "peer stream ended")
     }
 
+    /// Asks the guest for its memory on its own short-lived connection, authenticated with the same pairing secret (never a port anyone
+    /// else can use). Throws `.notConnected` when the cluster link is down, `.timedOut` when the guest does not answer within `timeout`
+    /// (asleep or slow), and `.refused` when it closes without answering: an older guest, or one that does not share its memory.
+    public func requestGuestMemory(timeout: TimeInterval = 2) async throws -> GuestMemoryReport {
+        guard controlTunnel != nil, !disconnectFired, let port = NWEndpoint.Port(rawValue: UInt16(clamping: guestPort)) else { throw GuestMemoryReadError.notConnected }
+        let id = nextRequestId
+        nextRequestId += 1
+        let connection = NWConnection(host: NWEndpoint.Host(guestHost), port: port, using: .tcp)
+        let expired = ClusterOnce()
+        let timer = Task {
+            try? await Task.sleep(nanoseconds: UInt64(max(0.01, timeout) * 1_000_000_000))
+            if !Task.isCancelled, expired.first() { connection.cancel() }
+        }
+        defer { timer.cancel(); connection.cancel() }
+        do {
+            try await clusterTrackAndWaitReady(connection, queue: queue) { _ in }
+            let key = try await clusterInitiatorHandshake(connection, nodeId: nodeId, secret: sharedSecret, channel: clusterMemoryChannel)
+            try await clusterSendFrame(connection, plaintext: ClusterControlMessage.memoryRequest(id: id).encoded(), key: key)
+            while true {
+                let frame = try await clusterReceiveFrame(connection, key: key)
+                if case .memoryReport(let answered, let report)? = ClusterControlMessage.parse(frame), answered == id { return report }
+            }
+        } catch {
+            // `first()` is true only if the timer has not taken it: so false means the timer fired and closed the connection.
+            throw expired.first() ? GuestMemoryReadError.refused : GuestMemoryReadError.timedOut
+        }
+    }
+
     private func heartbeat(tunnel: NWConnection, key: SymmetricKey) async {
         while self.controlTunnel === tunnel {
             try? await Task.sleep(nanoseconds: UInt64(max(0.05, heartbeatInterval) * 1_000_000_000))
@@ -539,8 +598,10 @@ public actor HostRPCTunnel {
 // buildable there.
 
 public actor GuestRPCTunnel {
+    public var listeningPort: Int { 0 }
     public init(port: Int, trustStore: ClusterTrustStore, backendHost: String = "127.0.0.1", backendPort: Int,
                 heartbeatInterval: TimeInterval = 1, disconnectTimeout: TimeInterval = 3,
+                memoryReport: (@Sendable () -> GuestMemoryReport?)? = nil,
                 onPeerDisconnected: @escaping @Sendable (String, String) -> Void = { _, _ in }) {}
     public func start() async throws { throw BlackTeamError("Instant Cluster's tunnel needs Network.framework, which this platform does not have.") }
     public func stop() async {}
@@ -551,6 +612,7 @@ public actor HostRPCTunnel {
                 heartbeatInterval: TimeInterval = 1, disconnectTimeout: TimeInterval = 3,
                 onPeerDisconnected: @escaping @Sendable (String, String) -> Void = { _, _ in }) {}
     public func start() async throws { throw BlackTeamError("Instant Cluster's tunnel needs Network.framework, which this platform does not have.") }
+    public func requestGuestMemory(timeout: TimeInterval = 2) async throws -> GuestMemoryReport { throw GuestMemoryReadError.notConnected }
     public func stop() async {}
 }
 

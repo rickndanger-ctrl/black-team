@@ -172,10 +172,10 @@ mv -f -- "$root/manage.sh.tmp" "$root/manage.sh"
 # Desktop Entry quoting includes percent field-code escaping.
 desktop_launcher=$(printf '%s' "$launcher" | sed 's/\\/\\\\/g; s/"/\\"/g; s/`/\\`/g; s/\$/\\$/g; s/%/%%/g')
 {
-  printf '%s\n' '[Desktop Entry]' '# black-team-managed-v1' 'Type=Application' 'Name=Black Team Agent' 'Comment=Private AI on your computer'
+  printf '%s\n' '[Desktop Entry]' '# black-team-managed-v1' 'Type=Application' 'Name=Black Team' 'Comment=Private AI on your computer'
   printf 'Exec="%s"\n' "$desktop_launcher"
   printf 'Icon=%s/current/resources/app/dist/black-team-512.png\n' "$root"
-  printf '%s\n' 'Terminal=false' 'Categories=Utility;' 'StartupWMClass=Black Team'
+  printf '%s\n' 'Terminal=false' 'Categories=Utility;' 'StartupWMClass=black-team'
 } > "$desktop.tmp"
 chmod 644 "$desktop.tmp"
 mv -f -- "$desktop.tmp" "$desktop"

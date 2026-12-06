@@ -72,7 +72,8 @@ public func runtimeEnvironment(_ source: [String: String] = ProcessInfo.processI
 }
 
 /// A free loopback port: bound, read and released again.
-public func reserveLoopbackPort() async throws -> Int {
+public func reserveLoopbackPort(preferredPort: Int = 0) async throws -> Int {
+    guard (0...65535).contains(preferredPort) else { throw BlackTeamError("Invalid local model port.") }
     #if os(Linux)
     let fd = socket(AF_INET, posixSockStream, 0)
     #else
@@ -85,7 +86,7 @@ public func reserveLoopbackPort() async throws -> Int {
     address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
     #endif
     address.sin_family = sa_family_t(AF_INET)
-    address.sin_port = 0
+    address.sin_port = UInt16(preferredPort).bigEndian
     address.sin_addr.s_addr = inet_addr("127.0.0.1")
     let bound = withUnsafePointer(to: &address) {
         $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { bind(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size)) }
@@ -355,6 +356,9 @@ public actor ModelRuntime {
     private let approvalStopTimeoutMs: Int
     /// Applies a stored optimization result (Runtime/Tune.swift) to a model file before it is started; nil starts the model as set up.
     private let tuning: (@Sendable (ModelConfig) -> ModelConfig)?
+    /// False for a test launch (the optimizer's): it takes a free port and a key of its own, never the managed client address,
+    /// which only the real launch may hold.
+    private let managedClientAddress: Bool
 
     private var state = RuntimeState.off
     private var error: String?
@@ -369,6 +373,8 @@ public actor ModelRuntime {
     private var pendingApproval: StopApproval?
     /// Set by Instant Cluster before a start; nil runs the model alone. `start()` reads it once, when it builds the launch plan.
     private var activeClusterPlan: ClusterLaunchPlan?
+    /// Told when the model process ends on its own (not through `stop`): Instant Cluster uses it to tell the person.
+    private var unexpectedExit: (@Sendable (String) -> Void)?
     private var generation = 0
     private var operationNumber = 0
     private var startTask: (number: Int, task: Task<String, Error>)?
@@ -383,8 +389,8 @@ public actor ModelRuntime {
                 startupTimeoutMs: Int = 120_000, pollIntervalMs: Int = 350, stopTimeoutMs: Int = 3000, killTimeoutMs: Int = 1000,
                 launchGuard: (@Sendable () throws -> Void)? = nil,
                 fallbackRuntime: @escaping @Sendable () -> String = { "" }, memoryGuard: MemoryGuard? = nil, approvalStopTimeoutMs: Int = 15_000,
-                tuning: (@Sendable (ModelConfig) -> ModelConfig)? = nil) {
-        self.launchGuard = launchGuard; self.tuning = tuning
+                tuning: (@Sendable (ModelConfig) -> ModelConfig)? = nil, managedClientAddress: Bool = true) {
+        self.launchGuard = launchGuard; self.tuning = tuning; self.managedClientAddress = managedClientAddress
         self.fallbackRuntime = fallbackRuntime; self.memoryGuard = memoryGuard; self.approvalStopTimeoutMs = approvalStopTimeoutMs
         self.configStore = configStore; self.spawn = spawn; self.fetch = fetch; self.reservePort = reservePort
         self.helpProbe = help; self.environment = environment; self.appleSilicon = appleSilicon; self.cores = cores
@@ -399,6 +405,12 @@ public actor ModelRuntime {
     /// itself reload a running model; the caller stops and starts the runtime to apply it.
     public func setClusterPlan(_ plan: ClusterLaunchPlan?) {
         activeClusterPlan = plan
+    }
+
+    /// Called with a plain sentence when the model process exits without being stopped by Black Team. Its port is closed by then,
+    /// so a connected harness is refused straight away instead of waiting on a server that is gone.
+    public func setUnexpectedExitHandler(_ handler: (@Sendable (String) -> Void)?) {
+        unexpectedExit = handler
     }
 
     public func status() -> RuntimeStatus {
@@ -495,6 +507,30 @@ public actor ModelRuntime {
         return try await withDeadline(ms: timeoutMs) { try await fetch(request) }
     }
 
+    // An opt-in, authenticated loopback address lets other local clients reuse the managed cluster.
+    private func clusterClientAccess(arch: String, plan: ClusterLaunchPlan?) throws -> (port: Int, key: String)? {
+        guard arch == "qwen4exp" else { return nil }
+        let env = ProcessInfo.processInfo.environment
+        let portText = env["BLACK_TEAM_CLUSTER_PORT"]
+        let file = env["BLACK_TEAM_CLUSTER_KEY_FILE"]
+        if portText == nil && file == nil { return nil }
+        guard plan != nil else { throw BlackTeamError("Start this Qwen4 model from Instant Cluster.") }
+        guard let portText, let port = Int(portText), (1024...65535).contains(port), let file, file.hasPrefix("/"),
+              let attributes = try? FileManager.default.attributesOfItem(atPath: file),
+              attributes[.type] as? FileAttributeType == .typeRegular,
+              (attributes[.ownerAccountID] as? NSNumber)?.uint32Value == getuid(),
+              (attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600,
+              ((attributes[.size] as? NSNumber)?.intValue ?? 257) <= 256,
+              let raw = try? Data(contentsOf: URL(fileURLWithPath: file)), raw.count <= 256,
+              let text = String(data: raw, encoding: .utf8) else {
+            throw BlackTeamError("Configure the cluster client port and an owner-only mode 600 key file.")
+        }
+        let key = text.trimmingCharacters(in: .newlines)
+        guard key.utf8.count >= 32 else { throw BlackTeamError("Use at least 32 characters for the cluster client key.") }
+        _ = try serverHeaders(key)
+        return (port, key)
+    }
+
     private func runStart(_ generation: Int) async throws -> String {
         var launch: OwnedLaunch?
         var credentialDirectory: String?
@@ -533,11 +569,21 @@ public actor ModelRuntime {
             externalEndpoint = nil
             try launchGuard?()
             try checkMemory(for: model)
-            let chosenPort = try await reservePort()
+            let cluster = activeClusterPlan
+            let managedAddress = managedClientAddress && (ProcessInfo.processInfo.environment["BLACK_TEAM_CLUSTER_PORT"] != nil
+                || ProcessInfo.processInfo.environment["BLACK_TEAM_CLUSTER_KEY_FILE"] != nil)
+            let architecture = (cluster != nil || managedAddress) ? ((try? describeModel(model.file).architecture) ?? "") : ""
+            let client = managedClientAddress ? try clusterClientAccess(arch: architecture, plan: cluster) : nil
+            let chosenPort: Int
+            if let client {
+                chosenPort = try await reserveLoopbackPort(preferredPort: client.port)
+            } else {
+                chosenPort = try await reservePort()
+            }
             try assertCurrent(generation)
             if chosenPort < 1 || chosenPort > 65535 { throw BlackTeamError("Could not reserve a local model port.") }
             port = chosenPort
-            let newKey = (0..<32).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()
+            let newKey = client?.key ?? (0..<32).map { _ in String(format: "%02x", UInt8.random(in: 0...255)) }.joined()
             key = newKey
             // Command lines are visible to other users. Put the private engine credential in a
             // restricted file instead of exposing it through the arguments.
@@ -545,8 +591,12 @@ public actor ModelRuntime {
             credentialDirectory = credentials.directory
             let help = await helpFor(model.runtime)
             try assertCurrent(generation)
-            let cluster = activeClusterPlan
-            let plan = planLaunch(model: model, port: chosenPort, keyFile: credentials.file, cores: cores(), help: help, appleSilicon: appleSilicon, cluster: cluster)
+            var plan = planLaunch(model: model, port: chosenPort, keyFile: credentials.file, cores: cores(),
+                                  help: help, appleSilicon: appleSilicon, cluster: cluster, modelArchitecture: architecture)
+            if let refusal = plan.refusal { throw BlackTeamError(refusal) }
+            if client != nil, !model.id.isEmpty, let alias = plan.args.firstIndex(of: "--alias") {
+                plan.args[alias + 1] += "," + model.id
+            }
             features = plan.features
             let owned = OwnedLaunch(credentialDirectory: credentials.directory)
             launch = owned
@@ -720,7 +770,10 @@ public actor ModelRuntime {
             port = nil
             key = nil
             busy = false
-            if !launch.stopped { state = .error; error = launch.error }
+            if !launch.stopped {
+                state = .error; error = launch.error
+                if let message = launch.error { unexpectedExit?(message) }
+            }
         }
     }
 

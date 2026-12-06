@@ -14,6 +14,7 @@ MODE="${1:-}"
 VERSION="${BLACK_TEAM_VERSION:-$(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' ../package.json 2>/dev/null | head -1)}"
 VERSION="${VERSION:-0.1.0}"
 ARCH="$(uname -m)"
+REVISION="$(git rev-parse --verify HEAD 2>/dev/null || true)"
 swift build -c release --product BlackTeam
 swift build -c release --product black-team
 BIN="$(swift build -c release --show-bin-path)"
@@ -25,6 +26,12 @@ cp "$BIN/BlackTeam" "$APP/Contents/MacOS/BlackTeam"
 cp "$BIN/black-team" "$APP/Contents/MacOS/black-team"
 # SwiftPM's resource bundles (fonts, logo); the app looks for them in Resources.
 for bundle in "$BIN"/*.bundle; do [ -d "$bundle" ] && cp -R "$bundle" "$APP/Contents/Resources/"; done
+# Native Code can run an installed Hermes with its own per-conversation profile.
+# The runner finds the companion plugin beside its scripts folder.
+HERMES_RESOURCES="$APP/Contents/Resources"
+mkdir -p "$HERMES_RESOURCES/scripts" "$HERMES_RESOURCES/plugins/companion-tools"
+cp ../scripts/agent-runner.py "$HERMES_RESOURCES/scripts/"
+cp ../plugins/companion-tools/{plugin.yaml,__init__.py} "$HERMES_RESOURCES/plugins/companion-tools/"
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -37,6 +44,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleShortVersionString</key><string>${VERSION%%-*}</string>
   <key>CFBundleVersion</key><string>${BLACK_TEAM_BUILD:-1}</string>
   <key>BlackTeamVersion</key><string>${VERSION}</string>
+  <key>BlackTeamSourceRevision</key><string>${REVISION}</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>LSApplicationCategoryType</key><string>public.app-category.developer-tools</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
@@ -46,7 +54,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>NSBonjourServices</key><array><string>_blackteam-rpc._tcp</string></array>
   <key>NSMicrophoneUsageDescription</key><string>Black Team uses your microphone for voice dictation in the chat box.</string>
   <key>NSSpeechRecognitionUsageDescription</key><string>Black Team uses Apple Speech Recognition to transcribe your voice directly into the chat box.</string>
-  <key>NSAppleEventsUsageDescription</key><string>Black Team Personal mode uses macOS Automation to read Mail, Calendar, and Reminders and create email drafts locally on your Mac.</string>
+  <key>NSAppleEventsUsageDescription</key><string>Black Team Personal mode uses macOS Automation to work with Mail, Calendar, and Reminders and send approved texts through Messages on your Mac.</string>
   <key>NSCalendarsFullAccessUsageDescription</key><string>Black Team Personal mode reads your upcoming Calendar events locally on your Mac.</string>
   <key>NSRemindersFullAccessUsageDescription</key><string>Black Team Personal mode reads and adds Reminders locally on your Mac.</string>
 </dict></plist>
@@ -76,7 +84,7 @@ if [[ $MODE == --release ]]; then
   # Sign inside out; the hardened runtime is required for notarization.
   find "$APP/Contents/Resources" -name '*.bundle' -print0 | xargs -0 -I{} codesign --force --timestamp --sign "$IDENTITY" {}
   codesign --force --timestamp --options runtime --sign "$IDENTITY" "$APP/Contents/MacOS/black-team"
-  codesign --force --timestamp --options runtime --sign "$IDENTITY" "$APP"
+  codesign --force --timestamp --options runtime --entitlements Resources/AppleEvents.entitlements --sign "$IDENTITY" "$APP"
   codesign --verify --deep --strict "$APP"
   ZIP="build/Black-Team-${VERSION}-mac-${ARCH}.zip"
   rm -f "$ZIP"
@@ -93,7 +101,20 @@ if [[ $MODE == --release ]]; then
   (cd build && shasum -a 256 "$(basename "$ZIP")" > "$(basename "$ZIP").sha256")
   echo "release: $ZIP"
 else
-  codesign --force --sign - "$APP" >/dev/null
+  # A local build is signed with your own certificate when the keychain has one. macOS ties the permissions you grant
+  # (Automation for Mail, Calendar and Reminders, Accessibility, Microphone) to the signature, and an ad-hoc signature is
+  # different on every build, so every rebuild would silently lose them. LOCAL_SIGN=adhoc forces the old behaviour.
+  LOCAL_IDENTITY=""
+  if [[ ${LOCAL_SIGN:-} != adhoc ]]; then
+    LOCAL_IDENTITY="${SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)}"
+    [[ -n $LOCAL_IDENTITY ]] || LOCAL_IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Apple Development: [^"]*\)".*/\1/p' | head -1)"
+  fi
+  if [[ -n $LOCAL_IDENTITY ]] && codesign --force --entitlements Resources/AppleEvents.entitlements --sign "$LOCAL_IDENTITY" "$APP" >/dev/null 2>&1; then
+    echo "signed: $LOCAL_IDENTITY (permissions you grant survive rebuilds)"
+  else
+    codesign --force --entitlements Resources/AppleEvents.entitlements --sign - "$APP" >/dev/null
+    echo 'Note: signed ad-hoc, so macOS will ask for Mail, Calendar and Accessibility access again after every rebuild.' >&2
+  fi
 fi
 echo "built: $APP"
 

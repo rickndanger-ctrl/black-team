@@ -13,6 +13,9 @@ struct CampSidebar: View {
     @State private var naming: String?
     @State private var renaming: String?
     @State private var renameText = ""
+    /// The conversation a "New project…" name is being typed for.
+    @State private var projectFor: String?
+    @State private var projectName = ""
     /// The project the person is being asked about: allowing cloud models is confirmed once, on purpose.
     @State private var allowing: ProjectSummary?
 
@@ -83,6 +86,11 @@ struct CampSidebar: View {
 
     @ViewBuilder private var lists: some View {
         let content = VStack(alignment: .leading, spacing: 2) {
+            let pinned = model.threads.filter(\.pinned)
+            if !pinned.isEmpty {
+                heading("Pinned", button: false)
+                ForEach(pinned, id: \.id) { item in conversationRow(item, nested: false) }
+            }
             heading("Projects", button: true)
             if let name = naming {
                 BTTextField("Project name", text: Binding(get: { name }, set: { naming = String($0.prefix(60)) }), compactHeight: 30)
@@ -164,7 +172,11 @@ struct CampSidebar: View {
         let selected = model.threadId == item.id && model.campPage == .chat
         let title = item.title.isEmpty ? "Untitled conversation" : item.title
         return Group {
-            if renaming == item.id {
+            if projectFor == item.id {
+                BTTextField("New project name", text: Binding(get: { projectName }, set: { projectName = String($0.prefix(60)) }), compactHeight: 30)
+                    .onSubmit { let id = item.id, name = projectName; projectFor = nil; Task { await model.createProject(name: name, moving: id) } }
+                    .onExitCommand { projectFor = nil }
+            } else if renaming == item.id {
                 BTTextField("Title", text: $renameText, compactHeight: 30)
                     .onSubmit { let id = item.id, text = renameText; renaming = nil; Task { await model.rename(id, to: text) } }
                     .onExitCommand { renaming = nil }
@@ -192,8 +204,18 @@ struct CampSidebar: View {
                 .buttonStyle(.plain)
                 .disabled(model.locked)
                 .contextMenu {
-                    Button("Rename\u{2026}") { renameText = item.title; renaming = item.id }
-                        .disabled(model.activeJob && model.status?.job?.threadId == item.id)
+                    let busy = model.activeJob && model.status?.job?.threadId == item.id
+                    Button(item.pinned ? "Unpin" : "Pin") { Task { await model.setPinned(item.id, !item.pinned) } }.disabled(busy)
+                    Menu("Move to project") {
+                        ForEach(model.projects.filter { $0.id != item.project }, id: \.id) { project in
+                            Button(project.name) { Task { await model.move(item.id, toProject: project.id) } }
+                        }
+                        if item.project != nil { Button("No project") { Task { await model.move(item.id, toProject: nil) } } }
+                        Divider()
+                        Button("New project\u{2026}") { projectName = ""; projectFor = item.id }
+                    }
+                    .disabled(busy)
+                    Button("Rename\u{2026}") { renameText = item.title; renaming = item.id }.disabled(busy)
                 }
                 .accessibilityLabel(title)
                 .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)

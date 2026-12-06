@@ -61,6 +61,14 @@ extension Backend {
         return .object(view)
     }
 
+    /// "Skip routine approvals": set from the app's own window only and kept in memory. No web route and no file sets it,
+    /// so a command the model runs cannot switch it on, and it is off again after the app restarts.
+    public var skipRoutineApprovals: Bool { routineApprovals.skipRoutine }
+    public func setSkipRoutineApprovals(_ on: Bool) {
+        routineApprovals.skipRoutine = on
+        changed()
+    }
+
     /// Changes Code settings. `thread` limits the choice to that conversation; prices and the skill switches are always global.
     @discardableResult
     public func changeCodeSettings(_ input: [String: JSONValue]) throws -> JSONValue {

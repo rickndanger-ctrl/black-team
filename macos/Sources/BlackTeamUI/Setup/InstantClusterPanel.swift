@@ -190,6 +190,10 @@ struct InstantClusterPanel: View {
             } else {
                 ForEach(lendablePeers, id: \.nodeId) { peer in peerRow(peer) }
             }
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle("Fill fast machines first", isOn: $cluster.fastFirstToggle).toggleStyle(.switch)
+                CardText("This Mac and other Macs take all they can hold. A CPU-only computer, such as a Linux laptop, gets only what is left over. Applies the next time you cluster or reload.", small: true)
+            }
             HStack(spacing: 10) {
                 Spacer()
                 if cluster.snapshot.role == .host {
@@ -206,21 +210,31 @@ struct InstantClusterPanel: View {
         let selected = cluster.selectedPeerIds.contains(peer.nodeId)
         let trusted = cluster.snapshot.trustedNodeIds.contains(peer.nodeId)
         let active = cluster.snapshot.activePeers.contains(where: { $0.nodeId == peer.nodeId })
-        return HStack(spacing: 12) {
-            BTCheckMark(on: selected || active).onTapGesture {
-                if cluster.snapshot.role == .host { return }
-                if selected { cluster.selectedPeerIds.remove(peer.nodeId) } else { cluster.selectedPeerIds.insert(peer.nodeId) }
+        let hosting = cluster.snapshot.role == .host
+        return Button {
+            if selected { cluster.selectedPeerIds.remove(peer.nodeId) }
+            else { cluster.selectedPeerIds.insert(peer.nodeId) }
+        } label: {
+            HStack(spacing: 12) {
+                BTCheckMark(on: selected || active)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(peer.name).font(BTFont.body(13, .medium)).foregroundStyle(theme.ink)
+                    Text("\(peer.chip) \u{00B7} \(peer.safeLendMB / 1024) GB safe to lend").font(BTFont.mono(10.5)).foregroundStyle(theme.muted)
+                }
+                Spacer()
+                BTStatusPill(text: linkLabel(peer.linkType), kind: .neutral, compact: true)
+                if active { BTStatusPill(text: "CONNECTED", kind: .ok, compact: true) }
+                else if trusted { BTStatusPill(text: "TRUSTED", kind: .ok, compact: true) }
             }
-            VStack(alignment: .leading, spacing: 2) {
-                Text(peer.name).font(BTFont.body(13, .medium)).foregroundStyle(theme.ink)
-                Text("\(peer.chip) \u{00B7} \(peer.safeLendMB / 1024) GB safe to lend").font(BTFont.mono(10.5)).foregroundStyle(theme.muted)
-            }
-            Spacer()
-            BTStatusPill(text: linkLabel(peer.linkType), kind: .neutral, compact: true)
-            if active { BTStatusPill(text: "CONNECTED", kind: .ok, compact: true) }
-            else if trusted { BTStatusPill(text: "TRUSTED", kind: .ok, compact: true) }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.vertical, 8)
+            .contentShape(Rectangle())
         }
-        .padding(.vertical, 8)
+        .buttonStyle(.plain)
+        .disabled(cluster.busy || hosting)
+        .accessibilityLabel(hosting ? peer.name : "\(selected ? "Deselect" : "Select") \(peer.name)")
+        .accessibilityValue(active ? "Connected" : trusted ? "Trusted" : "")
+        .accessibilityAddTraits(selected || active ? .isSelected : [])
     }
 
     private func linkLabel(_ link: ClusterPeer.LinkType) -> String {
@@ -359,17 +373,6 @@ struct ClusterCommitmentSheet: View {
         cluster.snapshot.discoveredPeers.contains { cluster.selectedPeerIds.contains($0.nodeId) && $0.linkType == .wifi }
     }
 
-    /// The selected model's real context window, or the old safe default when nothing is selected yet.
-    private var activeModelContext: Int { model.status?.config.model.context ?? 16384 }
-
-    /// The selected model's real file size, or 8 GiB when it cannot be read (no model selected, or a non-GGUF source).
-    private var activeModelGiB: Double {
-        let path = model.status?.config.model.file ?? ""
-        guard !path.isEmpty, let attributes = try? FileManager.default.attributesOfItem(atPath: path),
-              let size = attributes[.size] as? UInt64, size > 0 else { return 8.0 }
-        return Double(size) / 1_073_741_824.0
-    }
-
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("BEFORE YOU CLUSTER").font(BTFont.mono(11)).tracking(1.6).foregroundStyle(theme.warn)
@@ -388,7 +391,7 @@ struct ClusterCommitmentSheet: View {
             HStack(spacing: 12) {
                 Button("Cancel") { cluster.cancelCommitment(); dismiss() }.buttonStyle(.btSecondary)
                 Button("Lock In & Cluster") {
-                    Task { await cluster.confirmCommitment(contextSize: activeModelContext, modelGiB: activeModelGiB); dismiss() }
+                    Task { await cluster.confirmCommitment(model: model.status?.config.model); dismiss() }
                 }.buttonStyle(.btPrimary)
             }
             .padding(.top, 24)
@@ -476,17 +479,6 @@ struct ClusterLockBanner: View {
         _cluster = ObservedObject(wrappedValue: model.cluster)
     }
 
-    /// The selected model's real context window, or the old safe default when nothing is selected yet.
-    private var activeModelContext: Int { model.status?.config.model.context ?? 16384 }
-
-    /// The selected model's real file size, or 8 GiB when it cannot be read (no model selected, or a non-GGUF source).
-    private var activeModelGiB: Double {
-        let path = model.status?.config.model.file ?? ""
-        guard !path.isEmpty, let attributes = try? FileManager.default.attributesOfItem(atPath: path),
-              let size = attributes[.size] as? UInt64, size > 0 else { return 8.0 }
-        return Double(size) / 1_073_741_824.0
-    }
-
     var body: some View {
         VStack(spacing: 8) {
             if cluster.snapshot.role == .host {
@@ -498,12 +490,18 @@ struct ClusterLockBanner: View {
                 row(kind: .ok, text: String(format: "\u{25CF} LENDING %.1f GB  |  %.1f GB Free on This Mac  \u{00B7}  Do not close lid", cluster.snapshot.guestLendGiB, cluster.snapshot.guestFreeGiB),
                     action: "Stop Lending & Reclaim RAM") { Task { await cluster.stopLending() } }
             }
+            if let plan = cluster.snapshot.activePlan, cluster.snapshot.role == .host {
+                ForEach(plan.idleGuestNotices(guests: cluster.snapshot.activePeers), id: \.self) { text in row(kind: .notice, text: text, action: "") {} }
+            }
+            if let text = cluster.snapshot.modelStoppedNotice {
+                row(kind: .warn, text: text, action: "Reload on Remaining Devices") { Task { await cluster.reloadOnRemainingDevices(model: model.status?.config.model) } }
+            }
             if let text = cluster.snapshot.disconnectedPeerNotice {
-                row(kind: .warn, text: text, action: "Reload on Remaining Devices") { Task { await cluster.reloadOnRemainingDevices(contextSize: activeModelContext, modelGiB: activeModelGiB) } }
+                row(kind: .warn, text: text, action: "Reload on Remaining Devices") { Task { await cluster.reloadOnRemainingDevices(model: model.status?.config.model) } }
             }
             if let peer = cluster.snapshot.returningPeerNotice {
                 row(kind: .notice, text: "\(peer.name) (+\(peer.safeLendMB / 1024) GB) is back \u{2014} Rebalance & Reload (~10s)",
-                    action: "Rebalance & Reload") { Task { await cluster.reloadOnRemainingDevices(contextSize: activeModelContext, modelGiB: activeModelGiB) } }
+                    action: "Rebalance & Reload") { Task { await cluster.reloadOnRemainingDevices(model: model.status?.config.model) } }
             }
             if cluster.snapshot.localNetworkDenied {
                 row(kind: .warn, text: "Black Team cannot see your local network, so Instant Cluster cannot find other Macs.", action: "Open Local Network Settings") {
@@ -511,13 +509,13 @@ struct ClusterLockBanner: View {
                 }
             }
         }
-        .padding(.bottom, cluster.snapshot.role == .off && cluster.snapshot.disconnectedPeerNotice == nil && cluster.snapshot.returningPeerNotice == nil && !cluster.snapshot.localNetworkDenied ? 0 : 14)
+        .padding(.bottom, cluster.snapshot.role == .off && cluster.snapshot.disconnectedPeerNotice == nil && cluster.snapshot.modelStoppedNotice == nil && cluster.snapshot.returningPeerNotice == nil && !cluster.snapshot.localNetworkDenied ? 0 : 14)
     }
 
     private func row(kind: BTBanner.Kind, text: String, action: String, _ run: @escaping () -> Void) -> some View {
         HStack(spacing: 14) {
             Text(text).font(BTFont.mono(11)).tracking(0.2).foregroundStyle(theme.ink).frame(maxWidth: .infinity, alignment: .leading)
-            Button(action, action: run).buttonStyle(.btSecondary)
+            if !action.isEmpty { Button(action, action: run).buttonStyle(.btSecondary) }
         }
         .padding(.horizontal, 16).padding(.vertical, 12)
         .background(RoundedRectangle(cornerRadius: Theme.radius).fill(fill(kind)))

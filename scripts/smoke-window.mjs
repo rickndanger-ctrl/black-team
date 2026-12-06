@@ -99,15 +99,16 @@ const shownProblems = () => page.run(`[...document.querySelectorAll('[role=alert
 try {
   page = await connect();
   const version = JSON.parse(fs.readFileSync(options.app ? path.join(path.dirname(fs.realpathSync(command)), '../share/black-team/current/resources/app/package.json') : path.join(repo, 'package.json'), 'utf8')).version;
-  console.log(`== Black Team Agent window ${version} on ${os.type()} ${os.arch()}, data: ${fresh ? 'a fresh folder' : data}`);
+  console.log(`== Black Team Camp window ${version} on ${os.type()} ${os.arch()}, data: ${fresh ? 'a fresh folder' : data}`);
 
-  const opened = await until(() => page.run(`Boolean(document.querySelector('[aria-label="Main navigation"]')) && document.body.innerText.includes('BLACK TEAM AGENT')`), 20000);
-  if (opened) pass('the window opens on the command center'); else fail('the window opens on the command center', await page.run(`document.body.innerText.slice(0, 200)`));
+  const opened = await until(() => page.run(`Boolean(document.querySelector('[aria-label="Main navigation"]')) && document.title === 'Black Team Camp' && Boolean(document.querySelector('.camp-toolbar'))`), 20000);
+  if (opened) pass('the Camp window opens'); else fail('the Camp window opens', await page.run(`document.body.innerText.slice(0, 200)`));
 
   let state = await status();
   if (state.version === version) pass(`the window reports version ${version}`); else fail('the window reports its version', `it says ${state.version}, the package says ${version}`);
 
   if (!state.setupComplete) {
+    await press('Models', `document.querySelector('[aria-label="Main navigation"]')`);
     const recommended = await until(() => page.run(`document.querySelector('[aria-label="Recommended for this computer"] li strong')?.innerText || ''`), 15000);
     if (recommended) pass(`Get a model recommends a model for this computer (${recommended})`); else fail('Get a model recommends a model for this computer');
     if (options.install) {
@@ -135,7 +136,7 @@ try {
 
   // Every page and every Settings section opens and shows something, with no error on it.
   const blank = []; let sectionCount = 0;
-  for (const name of ['Workspace', 'Chat / Code', 'Room', 'Memory', 'Phone Companion', 'Settings']) {
+  for (const name of ['Chat', 'Models', 'Harnesses', 'Schedules', 'Phone QR', 'Settings']) {
     const problem = await press(name, `document.querySelector('[aria-label="Main navigation"]')`);
     await sleep(700);
     const text = problem ? '' : await page.run(`(document.querySelector('main') || document.body).innerText.trim()`);
@@ -158,9 +159,9 @@ try {
   // A chat, typed and sent the way a person does it.
   if (state.setupComplete) {
     const start = Date.now();
-    let problem = await press('Chat / Code', `document.querySelector('[aria-label="Main navigation"]')`);
+    let problem = await press('Chat', `document.querySelector('[aria-label="Main navigation"]')`);
     await sleep(500);
-    problem ||= await press('Black Team Chat');
+    problem ||= await press('Chat', `document.querySelector('[aria-label="Mode"]')`);
     await sleep(500);
     problem ||= await page.run(`(() => { const box = document.querySelector('[aria-label="Message your local model"]'); if (!box) return 'there is no message box'; if (box.disabled) return 'the message box is switched off'; box.focus(); return ''; })()`);
     if (!problem) { await page.send('Input.insertText', { text: 'Say hello in one short sentence.' }); await sleep(300); problem = await press('Send message'); }
@@ -200,9 +201,9 @@ try {
   // Returns {problem, asked}: how many times it asked.
   const runTask = async (task, answer) => {
     let problem = await useWorkspace();
-    problem ||= await press('Chat / Code', `document.querySelector('[aria-label="Main navigation"]')`);
+    problem ||= await press('Chat', `document.querySelector('[aria-label="Main navigation"]')`);
     await sleep(500);
-    problem ||= await press('Black Team Code');
+    problem ||= await press('Code', `document.querySelector('[aria-label="Mode"]')`);
     await sleep(500);
     problem ||= await page.run(`(() => { const box = document.querySelector('[aria-label="Describe a task for Code"]'); if (!box) return 'there is no task box'; if (box.disabled) return 'the task box is switched off'; box.focus(); return ''; })()`);
     if (!problem) { await page.send('Input.insertText', { text: task }); await sleep(300); problem = await press('Run task'); }

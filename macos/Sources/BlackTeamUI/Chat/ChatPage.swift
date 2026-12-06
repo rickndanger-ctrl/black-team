@@ -23,9 +23,8 @@ struct ChatNotices: View {
     @Environment(\.btTheme) private var theme
 
     var body: some View {
-        if !model.setupComplete, model.activeAgent == nil {
-            notice("Connect a model to start.") { Button("Connect a model") { model.openCommand() }.buttonStyle(.btSecondary) }
-        } else if model.status?.runtime.ready != true, model.status?.runtime.state == "starting", !model.cloudSelected {
+        // With no model connected, the prompt box itself becomes the invitation (ConnectModelCard), so nothing is shown up here.
+        if model.status?.runtime.ready != true, model.status?.runtime.state == "starting", !model.cloudSelected {
             let server = model.status?.config.model.source == "server"
             HStack(spacing: 10) {
                 WarmPulsingDot(size: 6)
@@ -37,18 +36,8 @@ struct ChatNotices: View {
             .overlay(RoundedRectangle(cornerRadius: Theme.radius).inset(by: 0.5).stroke(theme.accent.opacity(0.35), lineWidth: 1))
             .padding(.bottom, 16)
         }
-    }
-
-    private func notice<Action: View>(_ text: String, @ViewBuilder action: () -> Action) -> some View {
-        HStack(spacing: 14) {
-            Text(text).btBody(12, 1.6, theme.ink)
-            Spacer(minLength: 0)
-            action()
-        }
-        .padding(.horizontal, 17).padding(.vertical, 13)
-        .background(RoundedRectangle(cornerRadius: Theme.radius).fill(theme.surface2))
-        .overlay(RoundedRectangle(cornerRadius: Theme.radius).inset(by: 0.5).stroke(theme.line2, lineWidth: 1))
-        .padding(.bottom, 16)
+        // Black Team tuning the model by itself the first time it loads here, with a Skip.
+        AutoTuneNotice(model: model)
     }
 }
 
@@ -135,6 +124,9 @@ struct ChatEmpty: View {
         }
         .padding(.horizontal, 20).padding(.vertical, 64)
         .frame(maxWidth: .infinity)
+        // Until a model is connected the mascot lives in the prompt box (ConnectModelCard), so it is not shown twice.
+        .opacity(!model.setupComplete && model.activeAgent == nil ? 0 : 1)
+        .accessibilityHidden(!model.setupComplete && model.activeAgent == nil)
     }
 }
 
@@ -153,7 +145,11 @@ struct ChatFooter: View {
                 .padding(.vertical, 8)
             }
             ImageArea(model: model, drafts: drafts)
-            ComposerBar(model: model, drafts: drafts).padding(.top, model.imageAreaShown ? 0 : 10)
+            if !model.setupComplete, model.activeAgent == nil {
+                ConnectModelCard(model: model).padding(.top, 10)
+            } else {
+                ComposerBar(model: model, drafts: drafts).padding(.top, model.imageAreaShown ? 0 : 10)
+            }
             if let activeNote = runningNote {
                 Text(activeNote).font(BTFont.mono(9)).tracking(0.4).foregroundStyle(theme.faint)
                     .frame(maxWidth: .infinity, alignment: .center).padding(.top, 10)
@@ -167,6 +163,29 @@ struct ChatFooter: View {
             return job?.kind == "memory" ? "Tidying memory with your model." : "A response is running in another conversation."
         }
         return nil
+    }
+}
+
+/// Stands in for the composer until a model is connected: the mascot, one line, and the button, in the prompt box's own frame.
+struct ConnectModelCard: View {
+    @ObservedObject var model: AppModel
+    @Environment(\.btTheme) private var theme
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 14) {
+            BlackTeamMascot(size: 44, animated: false)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Connect a model to start.").font(BTFont.body(14, .semibold)).foregroundStyle(theme.ink)
+                Text("Choose the model Black Team runs on, then ask away.").font(BTFont.body(11.5)).foregroundStyle(theme.muted)
+            }
+            Spacer(minLength: 12)
+            Button("Connect a model") { model.openCommand() }.buttonStyle(.btPrimary)
+        }
+        .padding(.horizontal, 18).padding(.vertical, 14)
+        .background(RoundedRectangle(cornerRadius: 24, style: .continuous).fill(theme.surface))
+        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).inset(by: 0.5).stroke(theme.accent.opacity(0.35), lineWidth: 1))
+        .btShadow(theme.shadow)
+        .accessibilityElement(children: .contain)
     }
 }
 
@@ -202,7 +221,7 @@ struct ComposerBar: View {
         // A subscription agent needs no local model, so the composer works without one.
         let available = (model.setupComplete || model.activeAgent != nil) && !model.sending && (model.pending != nil || !activeJob)
         let hasImages = kind != .agent && !model.draftImages.isEmpty
-        let canSend = available && !model.preparing && !(hasImages && model.visionNoticeShown)
+        let canSend = available && !model.preparing && !model.connectingNativeHermes && !(hasImages && model.visionNoticeShown)
             && (model.pending != nil || hasImages || !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         let dynamicHeight = Self.composerHeight(for: model.pending?.message ?? text)
         VStack(alignment: .leading, spacing: 8) {
@@ -237,7 +256,11 @@ struct ComposerBar: View {
                 Spacer(minLength: 8)
                 modelMenu
                 thinkingMenu
-                if kind == .agent { permissionMenu }
+                if kind == .agent {
+                    if model.threadId == nil && model.activeAgent == nil && model.nativeHermesAvailable { codeEngineMenu }
+                    permissionMenu
+                }
+                approvalsMenu
                 VoiceDictationButton(dictation: dictation, currentText: text, enabled: available && model.pending == nil) { updated in
                     drafts.set(key, message: updated)
                 }
@@ -284,22 +307,48 @@ struct ComposerBar: View {
     }
 
     /// "Ornith 1.5 9B ▾": switches between any non-cloud model in `model.status?.models`.
-    private var modelMenu: some View {
+    @ViewBuilder private var modelMenu: some View {
         let models = (model.status?.models ?? []).filter { !$0.isCloud }
         let active = models.first(where: \.active)
-        return Menu {
-            ForEach(models, id: \.key) { item in
-                Button(label(item)) { model.chooseAgent(nil); Task { await model.switchModel(item.key) } }
+        if model.currentKind == .agent, let pinned = model.pinnedCodeServer,
+           let selected = models.first(where: { $0.key == pinned }) {
+            pill(label(selected)).accessibilityLabel("Hermes model: \(label(selected))")
+        } else {
+            Menu {
+                ForEach(models, id: \.key) { item in
+                    Button(label(item)) { model.chooseAgent(nil); Task { await model.switchModel(item.key) } }
+                }
+            } label: {
+                pill(active.map(label) ?? model.modelName)
             }
-        } label: {
-            pill(active.map(label) ?? model.modelName)
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .disabled(model.locked || model.busy || models.count <= 1)
+            .accessibilityLabel("Model")
         }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-        .disabled(model.locked || model.busy || models.count <= 1)
-        .accessibilityLabel("Model")
     }
 
-    /// "Fast ▾" / "Balanced ▾" / "Deep ▾": the current depth from `AppModel.paceWords`.
+    private var codeEngineMenu: some View {
+        let localModels = (model.status?.models ?? []).filter { !$0.isCloud && $0.context >= Backend.minimumHermesContext }
+        return Menu {
+            Button("Black Team") { model.chooseCodeEngine("black-team") }
+            if let active = localModels.first(where: { $0.active && $0.source != "server" }) {
+                Button("Hermes · \(label(active))") { model.chooseCodeEngine("hermes") }
+            }
+            ForEach(localModels.filter { $0.source == "server" }, id: \.key) { item in
+                Button("Hermes · \(label(item))") { model.chooseCodeEngine("hermes", serverModelKey: item.key) }
+            }
+            if !localModels.contains(where: { $0.active || $0.source == "server" }) {
+                Text("Hermes requires a local model with at least 64,000 tokens.")
+            }
+        } label: {
+            pill(model.connectingNativeHermes ? "Opening Hermes…" : model.codeEngine == "hermes" ? "Hermes" : "Black Team")
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .disabled(model.locked || model.busy || model.pending != nil || model.connectingNativeHermes)
+        .accessibilityLabel("Code engine")
+    }
+
+    /// "Fast ▾" / "Deep ▾" / "Extended ▾": the current depth from `AppModel.paceWords`.
     private var thinkingMenu: some View {
         let current = drafts.draft(model.draftKey).mode
         return Menu {
@@ -325,6 +374,19 @@ struct ComposerBar: View {
         }
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
         .accessibilityLabel("Permissions")
+    }
+
+    /// "Ask ▾" / "Bypass ▾": the owner's switch for approval cards on routine terminal commands.
+    private var approvalsMenu: some View {
+        Menu {
+            Button("Ask") { model.setSkipRoutineApprovals(false) }
+            Button("Bypass permissions") { model.setSkipRoutineApprovals(true) }
+        } label: {
+            pill(model.skipRoutineApprovals ? "Bypass" : "Ask")
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .onAppear { model.loadSkipRoutineApprovals() }
+        .accessibilityLabel("Approvals")
     }
 
     private static func composerHeight(for text: String) -> CGFloat {

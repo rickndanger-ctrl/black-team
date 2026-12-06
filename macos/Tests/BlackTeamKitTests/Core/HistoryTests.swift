@@ -30,7 +30,7 @@ final class HistoryTests: XCTestCase {
         XCTAssertEqual(read.request(request["id"]!.string!)?["state"]?.string, "done")
         let summary = try JSONValue.parse(JSONEncoder().encode(read.list()[0]))
         // privacy and provider (a host name, never an address) are how the app says where a conversation may go.
-        XCTAssertEqual(Set(summary.object!.keys), ["id", "kind", "title", "updated", "privacy", "provider"])
+        XCTAssertEqual(Set(summary.object!.keys), ["id", "kind", "title", "updated", "privacy", "provider", "pinned"])
     }
 
     func testRestartInterruptsRunningWork() throws {

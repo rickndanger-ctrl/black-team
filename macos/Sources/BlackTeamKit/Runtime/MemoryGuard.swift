@@ -62,8 +62,13 @@ public struct MemoryGuard: Sendable {
                 owner: @escaping @Sendable (Int) -> UInt32? = { processOwner($0) },
                 user: @escaping @Sendable () -> UInt32 = { UInt32(getuid()) },
                 memory: @escaping @Sendable () -> MemoryFigures = {
+                    #if os(Linux)
                     let info = SystemInfo.memoryInfo()
                     return MemoryFigures(total: info.total, free: info.available)
+                    #else
+                    let read = SystemInfo.memoryInfoWithCached()
+                    return MemoryFigures(total: read.info.total, free: read.info.available, cachedFile: read.cachedBytes)
+                    #endif
                 },
                 held: @escaping @Sendable (Int) -> Int? = { pid in SystemInfo.processMemory(pid).map { $0.resident + $0.swapped } },
                 reusable: @escaping @Sendable (Int) -> Int = { reusableMemory($0) },
@@ -84,8 +89,11 @@ public struct MemoryGuard: Sendable {
     func conflict(modelName: String, modelBytes: Int, ownPid: Int? = nil) -> StopApproval? {
         let figures = memory()
         let servers = runningServerProcesses(processes: processes, executablePath: executablePath).filter { $0.pid != ownPid && owner($0.pid) == user() }
-        // What another loaded model is reading from its file is in use, though the system calls it available.
-        let free = max(0, figures.free - servers.reduce(0) { $0 + reusable($1.pid) })
+        // What another loaded model is reading from its file is in use, though the system may call it available. Only what the figure
+        // really counted comes off: on Linux every file page of the process; on a Mac at most the cached-file term (a model's mapping
+        // there is mostly held by the graphics chip and was never in `free`, so taking all of it off would make a fitting model ask).
+        let mapped = servers.reduce(0) { $0 + reusable($1.pid) }
+        let free = max(0, figures.free - (figures.cachedFile.map { min(mapped, $0) } ?? mapped))
         let estimate = estimateMemory(modelBytes, totalBytes: figures.total, freeBytes: free)
         // A model that does not fit this computer at all is not helped by stopping anything.
         if !estimate.exceedsFree || estimate.exceedsTotal { return nil }
@@ -109,13 +117,31 @@ public struct MemoryGuard: Sendable {
     }
 }
 
-/// A process's file-backed and shared resident memory on Linux (`RssFile` + `RssShmem`), which `MemAvailable` counts as free. 0 elsewhere.
+/// A process's file-backed and shared resident memory (`RssFile` + `RssShmem` on Linux; on a Mac the resident pages of its regions
+/// that map a file), which the system's available figure counts as free. 0 where it cannot be read.
 public func reusableMemory(_ pid: Int) -> Int {
     #if os(Linux)
     guard let text = try? String(contentsOfFile: "/proc/\(pid)/status", encoding: .utf8) else { return 0 }
     var total = 0
     for line in text.split(separator: "\n") where line.hasPrefix("RssFile:") || line.hasPrefix("RssShmem:") {
         total += (Int(line.split(whereSeparator: { $0 == " " || $0 == "\t" }).dropFirst().first ?? "") ?? 0) * 1024
+    }
+    return total
+    #elseif canImport(Darwin)
+    var total = 0, address: UInt64 = 0
+    let size = Int32(MemoryLayout<proc_regionwithpathinfo>.size), page = max(4096, Int(getpagesize()))
+    // Region by region: each answer says where the next begins (a model server has a few hundred, about 13 ms in all). Bounded by
+    // count and by time, so a strange process cannot hold a model start up; the total so far is what is returned.
+    let stop = ProcessInfo.processInfo.systemUptime + 0.25
+    for _ in 0..<200_000 {
+        if ProcessInfo.processInfo.systemUptime > stop { break }
+        var info = proc_regionwithpathinfo()
+        guard proc_pidinfo(Int32(pid), PROC_PIDREGIONPATHINFO, address, &info, size) == size else { break }
+        let hasFile = withUnsafeBytes(of: info.prp_vip.vip_path) { $0.first != 0 }
+        if hasFile { total += Int(info.prp_prinfo.pri_pages_resident) * page }
+        let next = info.prp_prinfo.pri_address &+ info.prp_prinfo.pri_size
+        if next <= address { break }
+        address = next
     }
     return total
     #else

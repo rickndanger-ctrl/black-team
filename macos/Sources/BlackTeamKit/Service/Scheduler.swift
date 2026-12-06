@@ -23,6 +23,7 @@ public final class Scheduler: @unchecked Sendable {
         var threadId: String
         var started: Double
         var rematch: Bool = false
+        var mailWatch: Bool = false
     }
 
     private let backend: Backend
@@ -165,6 +166,53 @@ public final class Scheduler: @unchecked Sendable {
 
     private enum Begin { case started, ended, wait }
 
+    private enum MailWatchResult {
+        case match, noMatch
+
+        static let matchNote = "Found matching unread email. Open the conversation for the report."
+        static let noMatchNote = "No matching unread email."
+        static let inboxErrorNote = "The report is in Conversations. The Inbox alert could not be saved."
+
+        static func completed(_ run: ScheduleRun) -> Bool {
+            run.state == "done" && [matchNote, noMatchNote, inboxErrorNote].contains(run.note)
+        }
+
+        init?(_ text: String) {
+            let lines = text.split(whereSeparator: \.isNewline).filter { !$0.allSatisfy(\.isWhitespace) }
+            if lines.first == "MAIL_MATCH", lines.count > 1 {
+                self = .match
+            } else if lines.first == "NO_MATCH", lines.count == 1 {
+                self = .noMatch
+            } else {
+                return nil
+            }
+        }
+    }
+
+    private static func mailWatchRequest(_ schedule: Schedule, before end: Date) -> String {
+        let last = schedule.lastRun
+        let initial = end.addingTimeInterval(-30 * 60)
+        var start = initial
+        if let last, last.at < end.timeIntervalSince1970 {
+            let previous = Date(timeIntervalSince1970: last.at)
+            if MailWatchResult.completed(last) {
+                start = previous
+            } else if last.state != "done" {
+                // Retry the previous interval after a failure. Limit retries to two hours of unread email.
+                start = min(initial, max(previous.addingTimeInterval(-30 * 60), end.addingTimeInterval(-2 * 60 * 60)))
+            }
+        }
+
+        let format = ISO8601DateFormatter()
+        return """
+        \(schedule.message)
+
+        Use these exact mail_list bounds for this run:
+        received_after_iso: \(format.string(from: start))
+        received_before_iso: \(format.string(from: end))
+        """
+    }
+
     private func fail(_ schedule: Schedule, state: String = "error", _ note: String) {
         let moment = now().timeIntervalSince1970
         _ = try? store.change(schedule.id) { item, _ in item.lastRun = ScheduleRun(at: moment, state: state, note: note, finished: moment) }
@@ -215,17 +263,26 @@ public final class Scheduler: @unchecked Sendable {
         }
         let requestId = UUID().uuidString.lowercased()
         let policy = ["agent", "personal"].contains(schedule.kind) ? UnattendedPolicy(permission: schedule.permission, approvalSeconds: settings().approvalHours * 3600) : nil
+        let mailWatch = schedule.kind == "personal" && schedule.permission == .readOnly && schedule.message.hasPrefix("[mail-watch]\n")
+        let windowEnd = Date(timeIntervalSince1970: floor(now().timeIntervalSince1970))
+        if mailWatch, let last = schedule.lastRun, MailWatchResult.completed(last), last.at == windowEnd.timeIntervalSince1970 {
+            return .ended
+        }
+        let message = mailWatch ? Self.mailWatchRequest(schedule, before: windowEnd) : schedule.message
         do {
-            let result = try backend.submit(message: schedule.message, kind: schedule.kind, mode: "balanced", requestId: requestId, threadId: nil,
+            let result = try backend.submit(message: message, kind: schedule.kind, mode: "balanced", requestId: requestId, threadId: nil,
                                             project: schedule.project, from: .mac, unattended: policy)
-            let moment = now()
+            let moment = mailWatch ? windowEnd : now()
             try? store.countRun()
             let title = "\(schedule.name) \u{00B7} \(Self.stamp(moment, calendar))"
             try? backend.renameThread(result.threadId, title: String(title.prefix(120)))
             _ = try? store.change(schedule.id) { item, _ in
                 item.lastRun = ScheduleRun(at: moment.timeIntervalSince1970, state: "running", threadId: result.threadId, note: "Started.")
             }
-            lock.withLock { active = Active(scheduleId: schedule.id, requestId: requestId, threadId: result.threadId, started: moment.timeIntervalSince1970); lastWork = moment }
+            lock.withLock {
+                active = Active(scheduleId: schedule.id, requestId: requestId, threadId: result.threadId, started: moment.timeIntervalSince1970, mailWatch: mailWatch)
+                lastWork = moment
+            }
             return .started
         } catch {
             let text = messageOf(error)
@@ -294,7 +351,33 @@ public final class Scheduler: @unchecked Sendable {
         }
         // A question that was never answered ran out; any other still waiting ended with the run.
         try? inbox.settleAll(scheduleId: current.scheduleId, as: outcome == "not-approved" ? "expired" : "ended", at: moment)
-        let name = store.get(current.scheduleId)?.name ?? "Scheduled run"
+        let schedule = store.get(current.scheduleId)
+        let name = schedule?.name ?? "Scheduled run"
+        if current.mailWatch, state == "done" {
+            let text = reply?["content"]?.string ?? ""
+            let result = error == nil ? MailWatchResult(text) : nil
+            switch result {
+            case .match:
+                note = MailWatchResult.matchNote
+                if let schedule {
+                    let item = InboxItem(id: current.threadId, scheduleId: schedule.id, scheduleName: name, threadId: current.threadId,
+                                         project: schedule.project, command: "", question: note, digest: "",
+                                         created: moment.timeIntervalSince1970, expires: 0, state: "waiting", answered: nil, kind: "note")
+                    do {
+                        try inbox.add(item)
+                    } catch {
+                        note = MailWatchResult.inboxErrorNote
+                    }
+                }
+            case .noMatch:
+                note = MailWatchResult.noMatchNote
+            case nil:
+                outcome = "error"
+                note = "The mail watch did not produce a result. Check the conversation for details."
+            }
+        } else if current.mailWatch && outcome == "error" {
+            note = "The mail watch could not finish. Check the conversation for details."
+        }
         // The run's own save came after the title was first set, so it is set again now that the conversation is final.
         try? backend.renameThread(current.threadId, title: String("\(name) \u{00B7} \(Self.stamp(Date(timeIntervalSince1970: current.started), calendar))".prefix(120)))
         _ = try? store.change(current.scheduleId) { item, _ in

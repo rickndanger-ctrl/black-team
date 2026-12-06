@@ -41,7 +41,7 @@ struct HarnessCardInfo: Equatable, Identifiable {
 /// The words in the composer, kept per conversation so they survive moving around the app.
 struct Draft: Equatable {
     var message = ""
-    var mode = "balanced"
+    var mode = "deep"
     /// Prepared pictures, held in memory until the message is sent (they are lost when the app closes).
     var images: [DraftImage] = []
 }
@@ -51,8 +51,9 @@ final class DraftStore: ObservableObject {
     static let defaultModeKey = "black-team-default-mode"
 
     static var defaultMode: String {
-        let stored = UserDefaults.standard.string(forKey: defaultModeKey) ?? "balanced"
-        return ["fast", "balanced", "deep", "extended"].contains(stored) ? stored : "balanced"
+        // Balanced was taken off the menu (2026-12-04); a default saved as Balanced reads as Deep.
+        let stored = UserDefaults.standard.string(forKey: defaultModeKey) ?? "deep"
+        return ["fast", "deep", "extended"].contains(stored) ? stored : "deep"
     }
 
     func draft(_ key: String) -> Draft { items[key] ?? Draft(message: "", mode: Self.defaultMode) }
@@ -71,6 +72,8 @@ struct PendingRequest: Equatable {
     var threadId: String?
     var project: String?
     var images: [DraftImage] = []
+    var agentEngine: String? = nil
+    var agentServerModelKey: String? = nil
 }
 
 func plainMessage(_ error: Error) -> String {
@@ -86,6 +89,9 @@ public final class AppModel: ObservableObject {
     static let launched = Date()
 
     let backend: Backend
+    @Published private(set) var codeEngine = "black-team"
+    @Published private(set) var codeServerModelKey: String?
+    @Published private(set) var connectingNativeHermes = false
     public let version: String
     let drafts = DraftStore()
     let starter = StarterDownload()
@@ -203,13 +209,18 @@ public final class AppModel: ObservableObject {
         let discovery = ClusterDiscovery()
         let coordinator = ClusterCoordinator(trustStore: trustStore, discovery: discovery, runtime: runtime, liveMode: true)
         cluster.attach(coordinator, discovery: discovery)
+        // Optimizing the model in use while hosting tunes the cluster launch, batch sizes included.
+        backend.setTuneCluster { await coordinator.tuneCluster() }
         loops.append(Task { [weak self] in await self?.cluster.startBrowsing() })
     }
 
     private static func openBackend() -> (Backend, String?) {
         let version = (Bundle.main.object(forInfoDictionaryKey: "BlackTeamVersion") as? String) ?? "0.1.0-dev"
-        do { return (try Backend(dataFolder: AppPaths.dataFolder(), version: version), nil) }
-        catch {
+        do {
+            let backend = try Backend(dataFolder: AppPaths.dataFolder(), version: version)
+            backend.configureNativeHermes(resources: Bundle.main.resourceURL)
+            return (backend, nil)
+        } catch {
             // A full disk or a locked folder must not stop the window from opening.
             let temp = NSTemporaryDirectory() + "black-team-\(UUID().uuidString.prefix(8))"
             let backend = try! Backend(dataFolder: temp, version: version)
@@ -220,6 +231,8 @@ public final class AppModel: ObservableObject {
     private func start() {
         let backend = self.backend
         backend.startInAppScheduler()
+        // The first time a model loads on this computer it is tuned for it, with a notice and a Skip (Runtime/AutoTune.swift).
+        backend.startAutoTune()
         refreshSchedules()
         // Phone access listens from launch if it was left on. A port that is taken is shown on the Servers page.
         loops.append(Task { [weak self] in
@@ -236,6 +249,12 @@ public final class AppModel: ObservableObject {
                 await self?.refresh()
             }
         })
+    }
+
+    /// Keep the desktop scheduler running when its windows are closed.
+    public var hasEnabledLocalSchedules: Bool {
+        let state = backend.schedulesSnapshot()
+        return state.schedulerRunning && state.schedules.contains(where: \.enabled)
     }
 
     /// Ends the model server and every process Black Team started. Called when the app quits.
@@ -399,6 +418,13 @@ public final class AppModel: ObservableObject {
         return agentChoice.flatMap { agentDefaultPermission[$0] } ?? .edit
     }
 
+    /// "Skip routine approvals": routine terminal commands run without a card. Kept by the backend; this is the window's copy.
+    @Published private(set) var skipRoutineApprovals = false
+    func loadSkipRoutineApprovals() { skipRoutineApprovals = backend.skipRoutineApprovals }
+    func setSkipRoutineApprovals(_ on: Bool) {
+        backend.setSkipRoutineApprovals(on); skipRoutineApprovals = backend.skipRoutineApprovals
+    }
+
     /// Changes the permission for the next message: the open conversation's, or the default for the new one's agent.
     func setAgentPermission(_ permission: AgentPermission) {
         if let threadId { threadPermissionChoice[threadId] = permission }
@@ -510,6 +536,26 @@ public final class AppModel: ObservableObject {
         } catch { self.error = plainMessage(error) }
     }
 
+    func setPinned(_ id: String, _ pinned: Bool) async {
+        do { try backend.setThreadPinned(id, pinned: pinned); await refresh() } catch { self.error = plainMessage(error) }
+    }
+
+    func move(_ id: String, toProject project: String?) async {
+        do { try backend.moveThread(id, toProject: project); await refresh() } catch { self.error = plainMessage(error) }
+    }
+
+    /// "New project…" from a conversation's menu: makes the project and puts that conversation in it.
+    func createProject(name: String, moving id: String) async {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        do {
+            let made = try backend.createProject(name: trimmed)
+            try backend.moveThread(id, toProject: made.id)
+            await refresh()
+            notice = "Created \(made.name) and moved the conversation into it."
+        } catch { self.error = plainMessage(error); await refresh() }
+    }
+
     func rename(_ id: String, to title: String) async {
         do { try backend.renameThread(id, title: title); await refresh() } catch { self.error = plainMessage(error) }
     }
@@ -606,7 +652,15 @@ public final class AppModel: ObservableObject {
     }
 
     func open(harness: HarnessEntry) async {
-        if await action(success: "\(harness.name) opened with \(modelName).", { try await backend.launch(harness: harness.id) }) != nil {
+        // Each warm-up step (loading, reading the prompt, ready) shows in the notice while the launch runs. A step that arrives
+        // after the launch finished is dropped, so it never replaces the final "opened" or error line.
+        let progress: @Sendable (String) -> Void = { [weak self] text in
+            Task { @MainActor in
+                guard let self, self.busy else { return }
+                self.notice = text
+            }
+        }
+        if await action(success: "\(harness.name) opened with \(modelName).", { try await backend.launch(harness: harness.id, progress: progress) }) != nil {
             record("\(harness.name) opened with \(modelName)")
         }
     }
@@ -639,10 +693,38 @@ public final class AppModel: ObservableObject {
 
     // MARK: Conversations
 
+    var nativeHermesAvailable: Bool { backend.nativeHermesAvailable }
+
+    var pinnedCodeServer: String? {
+        if let threadId, !threadId.isEmpty { return thread?["agentServerModelKey"]?.string }
+        return codeEngine == "hermes" ? codeServerModelKey : nil
+    }
+
+    func chooseCodeEngine(_ engine: String, serverModelKey: String? = nil) {
+        guard threadId == nil, pending == nil, !connectingNativeHermes else { return }
+        error = nil
+        if engine == "black-team" {
+            codeEngine = engine
+            codeServerModelKey = nil
+            return
+        }
+        connectingNativeHermes = true
+        Task {
+            defer { connectingNativeHermes = false }
+            do {
+                try await backend.enableInstalledHermesForNative()
+                codeEngine = "hermes"
+                codeServerModelKey = serverModelKey
+            } catch {
+                self.error = plainMessage(error)
+            }
+        }
+    }
+
     /// Sends a message. `false` leaves the words in the composer so nothing is lost.
     @discardableResult
     func send(_ text: String, mode: String, images given: [DraftImage]? = nil) -> Bool {
-        if sending { return false }
+        guard !sending, !connectingNativeHermes else { return false }
         sending = true
         error = nil
         defer { sending = false }
@@ -661,8 +743,11 @@ public final class AppModel: ObservableObject {
         if pending == nil { pendingPins = pinnedFiles }
         let sentPins = pendingPins
         let prompt = sentPins.isEmpty ? text : "[Pinned files:\n" + sentPins.map { "- \($0)\n" }.joined() + "]\n\n" + text
+        let newCode = currentKind == .agent && threadId == nil && agent == nil
         let payload = pending ?? PendingRequest(id: UUID().uuidString.lowercased(), message: prompt, mode: mode, kind: currentKind,
-                                                threadId: threadId, project: threadId == nil ? projectId : nil, images: images)
+                                                threadId: threadId, project: threadId == nil ? projectId : nil, images: images,
+                                                agentEngine: newCode ? codeEngine : nil,
+                                                agentServerModelKey: newCode && codeEngine == "hermes" ? codeServerModelKey : nil)
         pending = payload
         do {
             let result: SubmitResult
@@ -671,7 +756,8 @@ public final class AppModel: ObservableObject {
                                                      project: payload.project, permission: agentPermission)
             } else {
                 result = try backend.submit(message: payload.message, kind: payload.kind.rawValue, mode: payload.mode, requestId: payload.id,
-                                            threadId: payload.threadId, project: payload.project, images: payload.images.map(\.upload))
+                                            threadId: payload.threadId, project: payload.project, images: payload.images.map(\.upload),
+                                            agentEngine: payload.agentEngine, agentServerModelKey: payload.agentServerModelKey)
             }
             pending = nil
             pinnedFiles.removeAll { sentPins.contains($0) }; pendingPins = []

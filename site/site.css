@@ -1,4 +1,4 @@
-/* Black Team Agent website. Matte-stealth theme: flat opaque surfaces, no glow, no blur. */
+/* Black Team Agent website. The app's Ghost theme: lights off, copper accent, flat surfaces. */
 
 @font-face { font-family: 'Black Team Sans'; src: url('fonts/adwaita-sans-variable.woff2') format('woff2'); font-weight: 100 900; font-display: swap; }
 @font-face { font-family: 'Black Team Mono'; src: url('fonts/jetbrains-mono-regular.woff2') format('woff2'); font-weight: 400; font-display: swap; }
@@ -7,19 +7,21 @@
 :root {
   --font-body: 'Black Team Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --font-mono: 'Black Team Mono', 'SFMono-Regular', Consolas, monospace;
-  --bg: #0E0F11;
-  --surface: #131518;
-  --surface-2: #191C20;
-  --field: #0A0B0D;
-  --ink: #ECEEEF;
-  --ink-2: #C7CBCF;
-  --muted: #8B929B;
-  --line: rgba(255, 255, 255, 0.08);
-  --line-2: rgba(255, 255, 255, 0.14);
-  --accent: #D4CEC3;
-  --on-accent: #0E0F11;
-  --ok: #4C9A6B;
-  --radius: 6px;
+  --bg: #000000;
+  --surface: #000000;
+  --surface-2: #0b0c0e;
+  --field: #000000;
+  --ink: #d6d9dd;
+  --ink-2: #a4a9b0;
+  --muted: #6e737b;
+  --line: #1c1f23;
+  --line-2: #30343a;
+  --accent: #CC8B65;
+  --accent-2: #DDA07C;
+  --accent-fill: rgba(204, 139, 101, 0.16);
+  --on-accent: #151210;
+  --ok: #8fb8a0;
+  --radius: 8px;
   --radius-lg: 10px;
   color-scheme: dark;
 }
@@ -40,14 +42,14 @@ body {
 img { max-width: 100%; height: auto; display: block; }
 
 a { color: var(--ink); text-decoration-thickness: 1px; text-underline-offset: 3px; }
-a:hover { color: #ffffff; }
+a:hover { color: var(--accent-2); }
 :is(a, button):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 2px; }
 
 code, pre { font-family: var(--font-mono); font-size: 0.86em; }
 code { background: var(--field); border: 1px solid var(--line); border-radius: 4px; padding: 0.1em 0.35em; color: var(--ink-2); overflow-wrap: anywhere; }
 
 h1, h2, h3 { line-height: 1.2; margin: 0; font-weight: 650; letter-spacing: 0.01em; }
-h2 { font-size: clamp(1.5rem, 3.4vw, 2rem); margin-bottom: 0.6em; }
+h2 { font-size: clamp(1.5rem, 3.4vw, 2rem); margin-bottom: 0.6em; color: var(--ink); }
 h3 { font-size: 1.05rem; margin-bottom: 0.4em; }
 p { margin: 0 0 1em; }
 ol, ul { margin: 0 0 1em; padding-left: 1.3em; }
@@ -68,7 +70,7 @@ strong { font-weight: 650; color: var(--ink); }
 .brand img { border-radius: 6px; }
 .nav-links { display: flex; gap: 18px; flex-wrap: wrap; font-size: 0.95rem; }
 .nav-links a { color: var(--ink-2); text-decoration: none; }
-.nav-links a:hover { color: #fff; text-decoration: underline; }
+.nav-links a:hover { color: var(--accent-2); }
 
 main { display: block; }
 
@@ -83,8 +85,7 @@ main { display: block; }
   padding: 40px 16px 56px;
   border-bottom: 1px solid var(--line);
 }
-.hero-logo { width: min(720px, 100%); height: auto; margin: 0 auto 24px; }
-.tagline { font-size: clamp(1.25rem, 3vw, 1.6rem); font-weight: 600; letter-spacing: 0.04em; margin: 0 0 18px; color: var(--ink); }
+.tagline { font-size: clamp(1.5rem, 3.6vw, 2rem); font-weight: 500; margin: 0 0 10px; color: var(--accent); }
 .lede { max-width: 640px; margin: 0 auto 28px; color: var(--ink-2); font-size: 1.05rem; }
 .downloads { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; margin-bottom: 18px; }
 .btn {
@@ -95,17 +96,17 @@ main { display: block; }
   transition: background-color .15s, border-color .15s, color .15s;
   cursor: pointer;
 }
-.btn:hover { background: var(--surface-2); border-color: var(--line-2); color: #fff; }
+.btn:hover { background: var(--surface-2); border-color: var(--accent); color: var(--accent-2); }
 .btn-primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
-.btn-primary:hover { background: #e2ddd4; border-color: #e2ddd4; color: var(--on-accent); }
-.btn-primary .btn-sub { color: #4a463f; }
+.btn-primary:hover { background: var(--accent-2); border-color: var(--accent-2); color: var(--on-accent); }
+.btn-primary .btn-sub { color: #4a3526; }
 .btn-sub { font-size: 0.8rem; font-weight: 450; margin-top: 2px; }
 .btn-ghost { display: inline-flex; min-height: 44px; flex-direction: row; }
 .meta { margin: 0 0 12px; color: var(--ink-2); font-size: 0.95rem; }
 .meta a { color: var(--ink-2); }
 .badge {
   display: inline-block; font: 700 0.72rem/1 var(--font-mono); letter-spacing: 0.08em; text-transform: uppercase;
-  border: 1px solid var(--line-2); border-radius: 4px; padding: 5px 7px 4px; color: var(--ink); vertical-align: 1px; margin-right: 4px;
+  border: 1px solid var(--accent); border-radius: 4px; padding: 5px 7px 4px; color: var(--accent); vertical-align: 1px; margin-right: 4px;
 }
 .note { max-width: 620px; margin: 0 auto; color: var(--muted); font-size: 0.92rem; }
 .note a { color: var(--ink-2); }
@@ -117,7 +118,7 @@ main { display: block; }
 
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px; margin-top: 24px; }
 .card {
-  background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius-lg);
+  background: var(--surface-2); border: 1px solid var(--line-2); border-radius: var(--radius-lg);
   padding: 20px 20px 16px;
 }
 .card p { color: var(--ink-2); font-size: 0.95rem; }
@@ -149,7 +150,7 @@ main { display: block; }
 /* Footer */
 .foot { background: var(--bg); border-top: 1px solid var(--line); padding: 36px 16px 48px; }
 .foot-inner { max-width: 1120px; margin: 0 auto; display: flex; gap: 18px; align-items: flex-start; }
-.foot-mark { flex: 0 0 auto; border-radius: 8px; }
+.foot-mark { flex: 0 0 auto; }
 .foot-line { margin: 0 0 8px; color: var(--ink-2); }
 .foot p.small { margin-bottom: 8px; }
 .foot a { color: var(--ink-2); }
@@ -181,3 +182,22 @@ main { display: block; }
 .lead-in { max-width: 760px; color: var(--muted); margin: 10px 0 22px; }
 .film { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; background: #000; border: 1px solid var(--line); border-radius: var(--radius-lg); }
 .film-note { margin: 14px 0 0; max-width: none; }
+
+/* The app's look */
+.wordmark { font-family: var(--font-mono); font-weight: 700; letter-spacing: -0.01em; color: var(--ink); }
+.wordmark .slash { color: var(--accent); }
+.brand .wordmark { font-size: 1.05rem; }
+.hero h1 { font-size: clamp(2.2rem, 7vw, 3.6rem); margin: 0 0 14px; }
+.hero-mascot { width: 190px; height: auto; margin: 0 auto 4px; animation: bob 3.4s ease-in-out infinite; }
+@keyframes bob { 0%, 100% { transform: translateY(0) rotate(-2deg); } 50% { transform: translateY(-8px) rotate(2deg); } }
+.status-line { margin: 0 0 22px; }
+.status { font: 700 0.72rem/1 var(--font-mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--ok); border: 1px solid #2b4637; border-radius: 6px; padding: 7px 10px 6px; }
+.nav-links a { padding: 5px 10px; border-radius: var(--radius); border: 1px solid transparent; }
+.nav-links a:hover { background: var(--accent-fill); border-color: rgba(204, 139, 101, 0.45); text-decoration: none; }
+.nav-links { gap: 6px; }
+.card h3 { color: var(--ink); }
+.rules li::before { background: var(--accent); }
+.showcase img, .gallery figure, .film { border-color: var(--line-2); }
+.gallery img { aspect-ratio: auto; }
+.gallery figcaption, .showcase figcaption { font-family: var(--font-mono); font-size: 0.78rem; letter-spacing: 0.04em; }
+.after h3 { color: var(--accent); }

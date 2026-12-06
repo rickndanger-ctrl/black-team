@@ -10,19 +10,34 @@ public struct PersonalTools: Sendable {
         ["type": "function", "function": ["name": .string(name), "description": .string(description), "parameters": ["type": "object", "properties": .object(properties), "required": .array(required.map { .string($0) })]]]
     }
     private static let string: JSONValue = ["type": "string", "minLength": 1]
+    private static let integer: JSONValue = ["type": "integer"]
+    private static let boolean: JSONValue = ["type": "boolean"]
     public static let schemas: [JSONValue] = [
-        schema("mail_list", "List recent Mail messages.", ["mailbox": string, "limit": ["type": "integer"], "unread_only": ["type": "boolean"], "query": string]),
-        schema("mail_read", "Read a matching Mail message.", ["subject_or_query": string, "mailbox": string], ["subject_or_query"]),
-        schema("mail_draft", "Create an email draft for review; never send it.", ["to": string, "subject": string, "body": string], ["to", "subject", "body"]),
-        schema("mail_send", "Send email after explicit user approval.", ["to": string, "subject": string, "body": string], ["to", "subject", "body"]),
+        schema("mail_list", "List recent Mail messages, newest first. Each row starts with [id N]; pass that id to mail_read or mail_reply. query matches subject and sender; set search_body to also match message text (slower).", [
+            "mailbox": string, "limit": integer, "unread_only": boolean, "query": string, "search_body": boolean,
+            "received_after_iso": ["type": "string", "description": "Include mail received at or after this ISO 8601 time with timezone."],
+            "received_before_iso": ["type": "string", "description": "Include mail received before this ISO 8601 time with timezone."]
+        ]),
+        schema("mail_read", "Read one Mail message in full. Prefer id from mail_list; otherwise give subject_or_query to read the newest match.", ["id": integer, "subject_or_query": string, "mailbox": string]),
+        schema("mail_draft", "Create an email draft for review; never send it. to and cc take one address or several separated by commas.", ["to": string, "cc": string, "subject": string, "body": string], ["to", "subject", "body"]),
+        schema("mail_send", "Send a new email after explicit user approval. to and cc take one address or several separated by commas.", ["to": string, "cc": string, "subject": string, "body": string], ["to", "subject", "body"]),
+        schema("gmail_send", "Send a new email from the connected Gmail account through Himalaya after the user approves the exact sender, recipients, subject and body. Use plain email addresses separated by commas.", ["to": string, "cc": string, "subject": string, "body": string], ["to", "subject", "body"]),
+        schema("mail_reply", "Reply to a Mail message after explicit user approval. id comes from mail_list or mail_read. body is only your new text; the original is quoted for you.", ["id": integer, "body": string, "reply_all": boolean, "mailbox": string], ["id", "body"]),
+        schema("messages_send", "Send one text via Apple Messages after the user approves the exact recipient and body. Enter one phone number or iMessage email address. via defaults to imessage; choose sms or rcs when explicitly requested.", [
+            "to": ["type": "string", "minLength": 1, "maxLength": 254],
+            "body": ["type": "string", "minLength": 1, "maxLength": 7000],
+            "via": ["type": "string", "enum": ["imessage", "sms", "rcs"]]
+        ], ["to", "body"]),
         schema("calendar_add", "Create a calendar event after explicit user approval. Dates must be ISO 8601 with a timezone.", ["title": string, "start_iso": string, "end_iso": string, "calendar_name": string, "notes": string], ["title", "start_iso"]),
-        schema("calendar_agenda", "List upcoming calendar events.", ["days": ["type": "integer"]]),
+        schema("calendar_agenda", "List upcoming calendar events.", ["days": integer]),
         schema("reminders_list", "List open reminders.", [:]),
         schema("reminders_add", "Add a reminder.", ["title": string, "list_name": string], ["title"])
     ]
     public static let readOnlySchemas = schemas.filter { !isMutating($0["function"]?["name"]?.string ?? "") }
     public static func isPersonalTool(_ name: String) -> Bool { schemas.contains { $0["function"]?["name"]?.string == name } }
-    public static func isMutating(_ name: String) -> Bool { ["mail_draft", "mail_send", "calendar_add", "reminders_add"].contains(name) }
+    public static func isMutating(_ name: String) -> Bool { ["mail_draft", "mail_send", "mail_reply", "gmail_send", "messages_send", "calendar_add", "reminders_add"].contains(name) }
+    /// Tools that never run without the user saying yes to this exact action.
+    public static func requiresApproval(_ name: String) -> Bool { ["mail_send", "mail_reply", "gmail_send", "messages_send", "calendar_add"].contains(name) }
 
     /// A literal expressed as quoted chunks and character constants; no user text becomes code.
     public static func appleScriptString(_ value: String) -> String {
@@ -41,58 +56,232 @@ public struct PersonalTools: Sendable {
         return parts.isEmpty ? "\"\"" : "(" + parts.joined(separator: " & ") + ")"
     }
 
+    /// Addresses from "a@x.com, b@y.com"; nil when any piece is not an address.
+    static func addresses(_ value: String?) -> [String]? {
+        let pieces = (value ?? "").split(whereSeparator: { $0 == "," || $0 == ";" }).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        for piece in pieces where !piece.contains("@") || piece.contains(" ") || piece.hasPrefix("@") || piece.hasSuffix("@") { return nil }
+        return pieces
+    }
+
+    /// Opens Mail in the background when it is closed, so a mail tool never fails only because the app was not running.
+    private static let mailStart = """
+    if application "Mail" is not running then
+        tell application "Mail" to launch
+        repeat 40 times
+            if application "Mail" is running then exit repeat
+            delay 0.25
+        end repeat
+        delay 2
+    end if
+    """
+
+    /// Handlers shared by the tools that look messages up. Only the newest messages of a mailbox are scanned, so a large mailbox stays fast.
+    private static let mailLookup = """
+    on clipped(t, n)
+        if (count characters of t) > n then return text 1 thru n of t
+        return t
+    end clipped
+    on bodyOf(m)
+        try
+            tell application "Mail" to return (content of m as text)
+        end try
+        return ""
+    end bodyOf
+    on subjectOf(m)
+        try
+            tell application "Mail" to return (subject of m as text)
+        end try
+        return "(no subject)"
+    end subjectOf
+    on boxesFor(boxName)
+        tell application "Mail"
+            if boxName is "INBOX" or boxName is "" then return {inbox}
+            set found to {}
+            repeat with mailAccount in accounts
+                set found to found & (every mailbox of mailAccount whose name is boxName)
+            end repeat
+            return found
+        end tell
+    end boxesFor
+    on newestOf(boxRef, n)
+        tell application "Mail"
+            set total to count of messages of boxRef
+            if total is 0 then return {}
+            if total < n then set n to total
+            return messages 1 thru n of boxRef
+        end tell
+    end newestOf
+    on findById(n, boxName)
+        tell application "Mail"
+            set candidates to my boxesFor(boxName)
+            if boxName is "INBOX" or boxName is "" then
+                repeat with mailAccount in accounts
+                    set candidates to candidates & (every mailbox of mailAccount)
+                end repeat
+            end if
+            repeat with boxRef in candidates
+                try
+                    set hits to (messages of boxRef whose id is n)
+                    if (count of hits) > 0 then return item 1 of hits
+                end try
+            end repeat
+        end tell
+        return missing value
+    end findById
+    on findByQuery(q, boxName)
+        tell application "Mail"
+            repeat with boxRef in my boxesFor(boxName)
+                set recent to my newestOf(boxRef, \(scanDepth))
+                repeat with m in recent
+                    if my subjectOf(m) contains q or (sender of m as text) contains q then return contents of m
+                end repeat
+                set scanned to 0
+                repeat with m in recent
+                    if my bodyOf(m) contains q then return contents of m
+                    set scanned to scanned + 1
+                    if scanned ≥ 120 then exit repeat
+                end repeat
+            end repeat
+        end tell
+        return missing value
+    end findByQuery
+    on joined(parts, separator)
+        set AppleScript's text item delimiters to separator
+        set t to parts as text
+        set AppleScript's text item delimiters to ""
+        return t
+    end joined
+    """
+    private static let scanDepth = 400
+    /// Separates the fields a lookup script hands back; it cannot occur in an address or a subject line.
+    private static let fieldBreak = "\u{1F}"
+
     public func call(_ name: String, _ arguments: JSONValue, readOnly: Bool = false, approval: Tools.Ask? = nil) async -> ToolResult {
         guard Self.isPersonalTool(name) else { return ToolResult(output: "Error: unknown personal tool.", log: nil, error: true) }
         if readOnly && Self.isMutating(name) { return ToolResult(output: "Error: this job is read-only, so \(name) is not available.", log: nil, error: true) }
         if let refusal = ToolArguments.refusal(name, arguments, in: Self.schemas) { return ToolResult(output: refusal, log: nil, error: true) }
-        let mandatoryApproval = name == "mail_send" || name == "calendar_add"
-        if mandatoryApproval && approval == nil {
+        if name == "messages_send" { return await Self.sendMessage(arguments, approval: approval, runner: runner) }
+        if name == "gmail_send" { return await HimalayaGmail.send(arguments, approval: approval) }
+        if Self.requiresApproval(name) && approval == nil {
             return ToolResult(output: "Error: explicit user approval is required.", log: nil, error: true)
         }
-        if Self.isMutating(name), let approval {
-            let command: String
-            if name == "mail_send" {
-                command = "Send email\nTo: \(arguments["to"]?.string ?? "")\nSubject: \(arguments["subject"]?.string ?? "")\nBody:\n\(arguments["body"]?.string ?? "")"
-            } else { command = "\(name) \(arguments.text())" }
-            let choice = await approval(ApprovalRequest(command: command, description: name == "mail_send" ? "Approve sending this email?" : name == "calendar_add" ? "Approve adding this calendar event?" : name == "mail_draft" ? "Create this email draft for review?" : "Add this reminder?"))
-            if choice != "once" { return ToolResult(output: "Error: not approved.", log: "\(name) declined", error: true) }
-        }
         func literal(_ key: String, _ fallback: String = "") -> String { Self.appleScriptString(arguments[key]?.string ?? fallback) }
-        let script: String
-        switch name {
-        case "mail_list", "mail_read":
-            let mailbox = literal("mailbox", "INBOX")
-            let query = name == "mail_read" ? literal("subject_or_query") : literal("query")
-            let limit = name == "mail_read" ? 1 : max(1, min(25, arguments["limit"]?.int ?? 10))
-            let unread = arguments["unread_only"]?.bool == true ? "true" : "false"
-            let detail = name == "mail_read" ? "set rowText to \"Subject: \" & (subject of m as text) & linefeed & \"From: \" & (sender of m as text) & linefeed & \"Date: \" & (date received of m as text) & linefeed & my clipped(content of m as text, 4000)" : "set rowText to (subject of m as text) & \" | \" & (sender of m as text) & \" | \" & (date received of m as text) & \" | \" & readLabel & \" | \" & my clipped(content of m as text, 180)"
-            script = """
-            on clipped(t, n)
-                if (count characters of t) > n then return text 1 thru n of t
-                return t
-            end clipped
-            if application "Mail" is not running then error "MAIL_NOT_RUNNING"
-            set matchesText to \(query)
-            set boxName to \(mailbox)
-            set outputLines to {}
+        func fail(_ text: String) -> ToolResult { ToolResult(output: "Error: \(text)", log: nil, error: true) }
+
+        // New mail: the addresses are checked before the user is asked, so the approval card never shows something that cannot be sent.
+        var to: [String] = [], cc: [String] = []
+        if name == "mail_draft" || name == "mail_send" {
+            guard let parsedTo = Self.addresses(arguments["to"]?.string), !parsedTo.isEmpty else { return fail("`to` must be one or more email addresses separated by commas.") }
+            guard let parsedCc = Self.addresses(arguments["cc"]?.string) else { return fail("`cc` must be one or more email addresses separated by commas.") }
+            to = parsedTo; cc = parsedCc
+        }
+        // A reply: the message is looked up first, so the approval card names the real recipients and subject.
+        var replySubject = ""
+        if name == "mail_reply" {
+            guard let id = arguments["id"]?.int, id > 0 else { return fail("`id` must be a message id from mail_list.") }
+            let all = arguments["reply_all"]?.bool == true ? "true" : "false"
+            let lookup = await runner("""
+            \(Self.mailLookup)
+            \(Self.mailStart)
+            set m to my findById(\(id), \(literal("mailbox", "INBOX")))
+            if m is missing value then return "NOT_FOUND"
             tell application "Mail"
-                if boxName is "INBOX" then
-                    set boxes to {inbox}
-                else
-                    set boxes to {}
+                set fromAddress to ""
+                try
+                    set fromAddress to (reply to of m as text)
+                end try
+                if fromAddress is "" or fromAddress is "missing value" then set fromAddress to (sender of m as text)
+                set fromAddress to extract address from fromAddress
+                set others to {}
+                if \(all) then
+                    set mine to {}
                     repeat with mailAccount in accounts
-                        set boxes to boxes & (every mailbox of mailAccount whose name is boxName)
+                        set mine to mine & (email addresses of mailAccount)
+                    end repeat
+                    repeat with r in ((to recipients of m) & (cc recipients of m))
+                        set a to (address of r as text)
+                        if a is not fromAddress and a is not in mine and a is not in others then set end of others to a
                     end repeat
                 end if
-                repeat with boxRef in boxes
-                    set recentMessages to messages of boxRef
-                    repeat with m in recentMessages
-                        if (\(unread) is false or read status of m is false) then
-                            if matchesText is "" or subject of m contains matchesText or sender of m contains matchesText or content of m contains matchesText then
+            end tell
+            return fromAddress & (character id 31) & my subjectOf(m) & (character id 31) & my joined(others, ",")
+            """)
+            if lookup.exitCode != 0 { return Self.failure(name, lookup) }
+            let fields = lookup.stdout.trimmingCharacters(in: .newlines).components(separatedBy: Self.fieldBreak)
+            guard fields.count == 3, let sender = Self.addresses(fields[0]), sender.count == 1, let others = Self.addresses(fields[2]) else {
+                return fail("no message with id \(id) was found. Call mail_list to get current ids.")
+            }
+            to = sender; cc = others
+            let subject = fields[1].trimmingCharacters(in: .whitespaces)
+            replySubject = subject.lowercased().hasPrefix("re:") ? subject : "Re: \(subject)"
+        }
+
+        if Self.isMutating(name), let approval {
+            let command: String, question: String
+            switch name {
+            case "mail_send", "mail_draft", "mail_reply":
+                let subject = name == "mail_reply" ? replySubject : (arguments["subject"]?.string ?? "")
+                command = "\(name == "mail_draft" ? "Draft email" : name == "mail_reply" ? "Send reply" : "Send email")\nTo: \(to.joined(separator: ", "))\(cc.isEmpty ? "" : "\nCc: \(cc.joined(separator: ", "))")\nSubject: \(subject)\nBody:\n\(arguments["body"]?.string ?? "")"
+                question = name == "mail_send" ? "Approve sending this email?" : name == "mail_reply" ? "Approve sending this reply?" : "Create this email draft for review?"
+            case "calendar_add": command = "\(name) \(arguments.text())"; question = "Approve adding this calendar event?"
+            default: command = "\(name) \(arguments.text())"; question = "Add this reminder?"
+            }
+            let choice = await approval(ApprovalRequest(command: command, description: question))
+            if choice != "once" { return ToolResult(output: "Error: not approved.", log: "\(name) declined", error: true) }
+        }
+        func recipients(_ message: String) -> String {
+            (to.map { "tell \(message) to make new to recipient at end of to recipients with properties {address:\(Self.appleScriptString($0))}" }
+             + cc.map { "tell \(message) to make new cc recipient at end of cc recipients with properties {address:\(Self.appleScriptString($0))}" }).joined(separator: "\n    ")
+        }
+        let script: String
+        switch name {
+        case "mail_list":
+            let iso = ISO8601DateFormatter()
+            let afterValue = arguments["received_after_iso"]?.string
+            let beforeValue = arguments["received_before_iso"]?.string
+            let after = afterValue.flatMap { iso.date(from: $0) }
+            let before = beforeValue.flatMap { iso.date(from: $0) }
+            if (afterValue != nil && after == nil) || (beforeValue != nil && before == nil) {
+                return fail("Mail dates must be ISO 8601 times with a timezone.")
+            }
+            if let after, let before, after >= before {
+                return fail("received_before_iso must be later than received_after_iso.")
+            }
+            var dateSetup: [String] = []
+            var dateChecks: [String] = []
+            if after != nil || before != nil {
+                dateSetup = ["set epochNow to (do shell script \"/bin/date +%s\") as integer", "set mailNow to current date"]
+            }
+            if let after {
+                dateSetup.append("set receivedAfter to mailNow + (\(Int(after.timeIntervalSince1970)) - epochNow)")
+                dateChecks.append("date received of m ≥ receivedAfter")
+            }
+            if let before {
+                dateSetup.append("set receivedBefore to mailNow + (\(Int(before.timeIntervalSince1970)) - epochNow)")
+                dateChecks.append("date received of m < receivedBefore")
+            }
+            let dates = dateChecks.isEmpty ? "" : " and (" + dateChecks.joined(separator: " and ") + ")"
+            let limit = max(1, min(25, arguments["limit"]?.int ?? 10))
+            let unread = arguments["unread_only"]?.bool == true ? "true" : "false"
+            let body = arguments["search_body"]?.bool == true ? "true" : "false"
+            script = """
+            \(Self.mailLookup)
+            \(Self.mailStart)
+            \(dateSetup.joined(separator: "\n"))
+            set matchesText to \(literal("query"))
+            set outputLines to {}
+            tell application "Mail"
+                repeat with boxRef in my boxesFor(\(literal("mailbox", "INBOX")))
+                    repeat with m in my newestOf(boxRef, \(Self.scanDepth))
+                        if (\(unread) is false or read status of m is false)\(dates) then
+                            set subjectText to my subjectOf(m)
+                            set fromText to (sender of m as text)
+                            set hit to (matchesText is "" or subjectText contains matchesText or fromText contains matchesText)
+                            if not hit and \(body) then set hit to (my bodyOf(m) contains matchesText)
+                            if hit then
                                 set readLabel to "Unread"
                                 if read status of m then set readLabel to "Read"
-                                \(detail)
-                                set end of outputLines to (((count outputLines) + 1) as text) & ". " & rowText
+                                set end of outputLines to "[id " & (id of m as text) & "] " & subjectText & " | " & fromText & " | " & (date received of m as text) & " | " & readLabel & " | " & my clipped(my bodyOf(m), 180)
                                 if (count outputLines) ≥ \(limit) then exit repeat
                             end if
                         end if
@@ -101,15 +290,42 @@ public struct PersonalTools: Sendable {
                 end repeat
             end tell
             if outputLines is {} then return "No matching messages."
-            set AppleScript's text item delimiters to linefeed
-            return outputLines as text
+            return my joined(outputLines, linefeed)
+            """
+        case "mail_read":
+            let id = arguments["id"]?.int ?? 0
+            let query = arguments["subject_or_query"]?.string ?? ""
+            guard id > 0 || !query.isEmpty else { return fail("give `id` (from mail_list) or `subject_or_query`.") }
+            script = """
+            \(Self.mailLookup)
+            \(Self.mailStart)
+            set boxName to \(literal("mailbox", "INBOX"))
+            set q to \(Self.appleScriptString(query))
+            set m to missing value
+            if \(id) > 0 then set m to my findById(\(id), boxName)
+            if m is missing value and q is not "" then set m to my findByQuery(q, boxName)
+            if m is missing value then return "No matching message."
+            tell application "Mail"
+                set toText to ""
+                try
+                    set toText to my joined(address of every to recipient of m, ", ")
+                end try
+                set ccText to ""
+                try
+                    set ccText to my joined(address of every cc recipient of m, ", ")
+                end try
+                set headerText to "ID: " & (id of m as text) & linefeed & "Subject: " & my subjectOf(m) & linefeed & "From: " & (sender of m as text) & linefeed & "To: " & toText
+                if ccText is not "" then set headerText to headerText & linefeed & "Cc: " & ccText
+                set headerText to headerText & linefeed & "Date: " & (date received of m as text) & linefeed & "Mailbox: " & (name of mailbox of m as text)
+            end tell
+            return headerText & linefeed & linefeed & my clipped(my bodyOf(m), 8000)
             """
         case "mail_draft":
             script = """
-            if application "Mail" is not running then error "MAIL_NOT_RUNNING"
+            \(Self.mailStart)
             tell application "Mail"
                 set draftMessage to make new outgoing message with properties {subject:\(literal("subject")), content:\(literal("body")), visible:true}
-                tell draftMessage to make new to recipient at end of to recipients with properties {address:\(literal("to"))}
+                \(recipients("draftMessage"))
                 save draftMessage
                 activate
             end tell
@@ -117,13 +333,31 @@ public struct PersonalTools: Sendable {
             """
         case "mail_send":
             script = """
-            if application "Mail" is not running then error "MAIL_NOT_RUNNING"
+            \(Self.mailStart)
             tell application "Mail"
                 set outgoingMessage to make new outgoing message with properties {subject:\(literal("subject")), content:\(literal("body")), visible:false}
-                tell outgoingMessage to make new to recipient at end of to recipients with properties {address:\(literal("to"))}
+                \(recipients("outgoingMessage"))
                 send outgoingMessage
             end tell
-            return "Message sent."
+            return "Message sent to \(to.joined(separator: ", "))."
+            """
+        case "mail_reply":
+            script = """
+            \(Self.mailLookup)
+            \(Self.mailStart)
+            set m to my findById(\(arguments["id"]?.int ?? 0), \(literal("mailbox", "INBOX")))
+            if m is missing value then error "The message is no longer available."
+            set quotedLines to {}
+            repeat with p in paragraphs of my clipped(my bodyOf(m), 6000)
+                set end of quotedLines to "> " & p
+            end repeat
+            tell application "Mail"
+                set fullBody to \(literal("body")) & linefeed & linefeed & "On " & (date received of m as text) & ", " & (sender of m as text) & " wrote:" & linefeed & my joined(quotedLines, linefeed)
+                set outgoingMessage to make new outgoing message with properties {subject:\(Self.appleScriptString(replySubject)), content:fullBody, visible:false}
+                \(recipients("outgoingMessage"))
+                send outgoingMessage
+            end tell
+            return "Reply sent to \(to.joined(separator: ", "))."
             """
         case "calendar_add":
             let formatter = ISO8601DateFormatter()
@@ -193,15 +427,18 @@ public struct PersonalTools: Sendable {
             """
         }
         let result = await runner(script)
-        if result.exitCode != 0 {
-            let app = name.hasPrefix("mail_") ? "Mail" : (name.hasPrefix("calendar_") ? "Calendar" : "Reminders")
-            let detail = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
-            if detail.contains("MAIL_NOT_RUNNING") || detail.contains("-1743") || detail.localizedCaseInsensitiveContains("not authorized") || detail.localizedCaseInsensitiveContains("not permitted") {
-                return ToolResult(output: "Open \(app), then enable Black Team's access to \(app) in System Settings > Privacy & Security > Automation. Try again.", log: nil, error: true)
-            }
-            return ToolResult(output: "Error accessing \(app): \(detail.isEmpty ? "the request failed or timed out" : detail)", log: nil, error: true)
-        }
+        if result.exitCode != 0 { return Self.failure(name, result) }
         return ToolResult(output: result.stdout.trimmingCharacters(in: .whitespacesAndNewlines), log: name, error: false)
+    }
+
+    /// What the model is told when a script fails: a missing permission is named as one, anything else is shown as it is.
+    private static func failure(_ name: String, _ result: (exitCode: Int32, stdout: String, stderr: String)) -> ToolResult {
+        let app = name.hasPrefix("mail_") ? "Mail" : (name.hasPrefix("calendar_") ? "Calendar" : "Reminders")
+        let detail = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        if detail.contains("-1743") || detail.localizedCaseInsensitiveContains("not authorized") || detail.localizedCaseInsensitiveContains("not permitted") || detail.localizedCaseInsensitiveContains("not allowed to send") {
+            return ToolResult(output: "Black Team is not allowed to control \(app) yet. Tell the user to press Connect for \(app) in Black Team's Tools & workspace page, or to turn on \(app) under Black Team Agent in System Settings > Privacy & Security > Automation. Then try again.", log: nil, error: true)
+        }
+        return ToolResult(output: "Error accessing \(app): \(detail.isEmpty ? "the request timed out" : detail)", log: nil, error: true)
     }
 
     public static func runScript(_ script: String) async -> (exitCode: Int32, stdout: String, stderr: String) {
@@ -213,7 +450,7 @@ public struct PersonalTools: Sendable {
                 process.standardOutput = out; process.standardError = err
                 do { try process.run() } catch { continuation.resume(returning: (1, "", error.localizedDescription)); return }
                 let timer = DispatchWorkItem { if process.isRunning { process.terminate() } }
-                DispatchQueue.global().asyncAfter(deadline: .now() + 15, execute: timer)
+                DispatchQueue.global().asyncAfter(deadline: .now() + 45, execute: timer)
                 // Drain both pipes concurrently so large results cannot block the child.
                 let group = DispatchGroup()
                 final class Buffer: @unchecked Sendable { var data = Data() }
