@@ -2,6 +2,10 @@
 
 What changed in Black Team Agent, newest first. Versions match the release downloads.
 
+## Unreleased
+
+- The Chat / Code / Agent buttons and New conversation now say why they are off (a reply or task is still finishing) and come back on their own; the window test waits for them instead of failing on a moment.
+
 ## 0.1.0-alpha.31 (2026-12-05)
 
 ### Lean harness launches

@@ -14,7 +14,7 @@ export function CampBrand() {
   return <span className="camp-brand" aria-label="/blackteam"><b>/</b>blackteam</span>;
 }
 
-export function CampNavigation({page, navigate, onNew, locked}) {
+export function CampNavigation({page, navigate, onNew, locked, why}) {
   return <>
     <CampBrand/>
     <div className="nav-label">WORKSPACE</div>
@@ -23,11 +23,11 @@ export function CampNavigation({page, navigate, onNew, locked}) {
         className={`nav${page === id ? ' selected' : ''}`} aria-current={page === id ? 'page' : undefined}
         onClick={() => navigate(id)}><Icon name={icon} size={16}/>{label}</button>)}
     </nav>
-    <button type="button" className="camp-new" onClick={onNew} disabled={locked}>＋ New conversation</button>
+    <button type="button" className="camp-new" onClick={onNew} disabled={locked} title={locked ? why : undefined}>＋ New conversation</button>
   </>;
 }
 
-export function CampToolbar({kind, onMode, locked, sidebar, onSidebar, inspector, onInspector, onPhone, onHelp}) {
+export function CampToolbar({kind, onMode, locked, why, sidebar, onSidebar, inspector, onInspector, onPhone, onHelp}) {
   return <div className="camp-toolbar" role="toolbar" aria-label="Camp">
     <div className="camp-toolbar-start">
       <button aria-label="Toggle sidebar" title="Toggle sidebar" aria-expanded={sidebar} aria-controls="app-navigation" onClick={onSidebar}><Icon name="sidebar" size={17}/></button>
@@ -35,7 +35,7 @@ export function CampToolbar({kind, onMode, locked, sidebar, onSidebar, inspector
     </div>
     <div className="camp-modes" role="group" aria-label="Mode">
       {[['chat','Chat'],['agent','Code'],['personal','Agent']].map(([id, label]) =>
-        <button key={id} aria-pressed={kind === id} disabled={locked && kind !== id} onClick={() => onMode(id)}>{label}</button>)}
+        <button key={id} aria-pressed={kind === id} disabled={locked && kind !== id} title={locked && kind !== id ? why : undefined} onClick={() => onMode(id)}>{label}</button>)}
     </div>
     <div className="camp-toolbar-end">
       <button aria-label="Phone QR" title="Phone QR" onClick={onPhone}><Icon name="qr" size={16}/></button>

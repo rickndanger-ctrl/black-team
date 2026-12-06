@@ -27,6 +27,7 @@ import {api, call, post} from './http.mjs';
 import Schedules from './Schedules.jsx';
 import Inbox from './Inbox.jsx';
 import BackgroundService from './BackgroundService.jsx';
+import {turnLockReason} from './turnLock.mjs';
 
 const desktop = Boolean(window.blackTeam?.request);
 const byteSize = value => Number.isFinite(value) ? `${(value / 1024 ** 3).toFixed(1)} GB` : 'Unavailable';
@@ -233,14 +234,15 @@ export default function App() {
   };
   const [eyebrow, oldTitle, oldDescription] = titles[page] || titles.conversations;
   const [title, description] = (desktop && campTitles[page]) || [oldTitle, oldDescription];
-  const turnLocked = sending || Boolean(pendingRequest) || status.job?.state === 'running';
+  const turnLockWhy = turnLockReason({sending, pendingRequest, job: status.job});
+  const turnLocked = Boolean(turnLockWhy);
   const selectMode = kind => {
     if (currentKind === kind || turnLocked) navigate('conversations');
     else startChat(kind);
   };
   return <div className={`cabinet cabinet-companion black-team-app${desktop ? ` desktop-app camp-shell${sidebar ? '' : ' sidebar-collapsed'}${plain ? ' camp-plain' : ''}` : ' phone-app'}`}>
     {!desktop && <div className="mobile-topbar"><span className="mobile-wordmark"><AgentAvatar/>BLACK TEAM{!desktop && <small>COMPANION</small>}</span><button className="secondary" aria-expanded={mobileNav} aria-controls="app-navigation" onClick={() => setMobileNav(previous => !previous)}>{mobileNav ? 'Close' : 'Menu'}</button></div>}
-    <aside className={`sidebar companion-nav app-sidebar${mobileNav ? ' mobile-open' : ''}`} id="app-navigation">{desktop ? <CampNavigation page={page} navigate={navigate} onNew={()=>startChat(currentKind)} locked={turnLocked}/> : <><Brand caption={desktop ? 'PRIVATE AI. TOTAL CONTROL.' : 'PRIVATE COMPANION'}/><div className="nav-label">{desktop ? 'CONTROL ROOM' : 'YOUR COMPANION'}</div><nav aria-label="Main navigation">{[['conversations', 'chat', 'Chat'], ['models', 'grid', 'Models'], ['harnesses', 'terminal', 'Harnesses'], ['settings', 'chip', 'Settings']].map(([id, icon, label]) => <button key={id} className={`nav${page === id ? ' selected' : ''}`} onClick={() => navigate(id)} aria-current={page === id ? 'page' : undefined}><Icon name={icon} size={17}/>{label}{id === 'inbox' && (status.service?.inbox > 0) && <b className="nav-badge" aria-label={`${status.service.inbox} waiting for you`}>{status.service.inbox}</b>}</button>)}</nav></>}<div className="thread-list">
+    <aside className={`sidebar companion-nav app-sidebar${mobileNav ? ' mobile-open' : ''}`} id="app-navigation">{desktop ? <CampNavigation page={page} navigate={navigate} onNew={()=>startChat(currentKind)} locked={turnLocked} why={turnLockWhy}/> : <><Brand caption={desktop ? 'PRIVATE AI. TOTAL CONTROL.' : 'PRIVATE COMPANION'}/><div className="nav-label">{desktop ? 'CONTROL ROOM' : 'YOUR COMPANION'}</div><nav aria-label="Main navigation">{[['conversations', 'chat', 'Chat'], ['models', 'grid', 'Models'], ['harnesses', 'terminal', 'Harnesses'], ['settings', 'chip', 'Settings']].map(([id, icon, label]) => <button key={id} className={`nav${page === id ? ' selected' : ''}`} onClick={() => navigate(id)} aria-current={page === id ? 'page' : undefined}><Icon name={icon} size={17}/>{label}{id === 'inbox' && (status.service?.inbox > 0) && <b className="nav-badge" aria-label={`${status.service.inbox} waiting for you`}>{status.service.inbox}</b>}</button>)}</nav></>}<div className="thread-list">
       <div className="side-heading"><small>PROJECTS</small><button type="button" onClick={()=>setNaming(naming===null?'':null)} aria-label="New project" aria-expanded={naming!==null} title="New project">+</button></div>
       {naming!==null&&<form className="side-form" onSubmit={createProject}><input ref={nameBox} autoFocus value={naming} maxLength={60} placeholder="Project name" aria-label="Project name" onChange={event=>setNaming(event.target.value)} onKeyDown={event=>{if(event.key==='Escape')setNaming(null);}}/>{status.dictation&&<MicButton field={nameBox} value={naming} onError={setError}/>}</form>}
       {projects.length?projects.map(item=>{const mine=(status.threads||[]).filter(entry=>entry.project===item.id);const open=project===item.id;return <div key={item.id} className={`project${open?' open':''}`}><button className="project-name" aria-expanded={open} disabled={!item.exists||sending||Boolean(pendingRequest)} onClick={()=>open?leaveProject():openProject(item)}><Icon name="folder" size={14}/><span>{item.name}</span><i>{mine.length||''}</i></button>{open&&(mine.length?mine.map(entry=><button key={entry.id} disabled={sending||Boolean(pendingRequest)} className={`in-project${threadId===entry.id&&page==='conversations'?' selected':''}`} onClick={()=>openConversation(entry)}>{entry.title||'Untitled conversation'}<small>{threadLine(entry)}</small></button>):<p className="side-empty">No conversations yet. Send a message to start.</p>)}</div>;}):naming===null&&<p className="side-empty">Press + to start a project.</p>}
@@ -252,7 +254,7 @@ export default function App() {
         {[false, true].map(value => <button key={String(value)} className={plain===value?'selected':''} aria-pressed={plain===value} onClick={()=>changeWeight(value)}>{value?'PLAIN TEXT':'BOLD TEXT'}</button>)}
       </div> : <div className="sidebar-bottom"><span><i className={connection === 'online' ? 'live-dot' : 'idle-dot'}/>{desktop ? 'ON THIS COMPUTER' : 'PRIVATE CONNECTION'}</span><p>{desktop ? 'Your model. Your conversations.' : 'Powered by your computer.'}</p><small>BLACK TEAM AGENT {status.version || ''}</small></div>}</aside>
     <div className="camp-column">
-    {desktop && <CampToolbar kind={currentKind} onMode={selectMode} locked={turnLocked}
+    {desktop && <CampToolbar kind={currentKind} onMode={selectMode} locked={turnLocked} why={turnLockWhy}
       sidebar={sidebar} onSidebar={()=>setSidebar(value=>!value)} inspector={inspector && page==='conversations'}
       onInspector={()=>{if(page!=='conversations'){navigate('conversations');setInspector(true);}else setInspector(value=>!value);}}
       onPhone={()=>navigate('phone')} onHelp={()=>setHelp(true)}/>}

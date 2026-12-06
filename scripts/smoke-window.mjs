@@ -203,6 +203,11 @@ try {
     let problem = await useWorkspace();
     problem ||= await press('Chat', `document.querySelector('[aria-label="Main navigation"]')`);
     await sleep(500);
+    // The mode buttons are switched off while the last reply is still being finished; wait for them rather than fail on a moment.
+    if (!problem) {
+      const ready = await until(async () => page.run(`(() => { const b = [...document.querySelectorAll('[aria-label="Mode"] button')].find(e => (e.getAttribute('aria-label') || e.innerText.trim()).endsWith('Code')); return Boolean(b) && !b.disabled; })()`), 60000);
+      if (!ready) problem = 'the button Code stayed switched off for 60 seconds' + (await shownProblems() ? `. ${await shownProblems()}` : '');
+    }
     problem ||= await press('Code', `document.querySelector('[aria-label="Mode"]')`);
     await sleep(500);
     problem ||= await page.run(`(() => { const box = document.querySelector('[aria-label="Describe a task for Code"]'); if (!box) return 'there is no task box'; if (box.disabled) return 'the task box is switched off'; box.focus(); return ''; })()`);
