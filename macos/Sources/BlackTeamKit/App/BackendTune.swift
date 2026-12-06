@@ -28,6 +28,8 @@ final class TuneState: @unchecked Sendable {
         message = "Starting\u{2026}"; log = []; started = Date(); error = ""; done = false; stopped = false; summary = ""
         return true
     }
+    /// A cluster run takes longer than the one-Mac budget `begin` was given; the window shows this one.
+    func setBudget(_ seconds: Double) { lock.lock(); budget = seconds; lock.unlock() }
     func hold(_ task: Task<Void, Never>) { lock.lock(); self.task = task; lock.unlock() }
     func abandon() { lock.lock(); active = false; lock.unlock() }
     func report(_ text: String) {
@@ -110,6 +112,7 @@ extension Backend {
         let state = tuneState, tuner = makeTuner()
         // Manual and automatic runs alike: a model in use on a cluster is tuned as a cluster launch.
         let cluster = server ? nil : await tuneCluster(for: model)
+        if cluster != nil { let options = TuneOptions(); state.setBudget(options.clusterBudgetSeconds + options.batchBudgetSeconds) }
         let task = Task { [self] in
             defer { releaseSetup(); changed() }
             do {

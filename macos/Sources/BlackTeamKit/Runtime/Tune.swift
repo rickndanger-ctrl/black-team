@@ -293,11 +293,12 @@ func tuneDraftUsable(_ draft: String, support: LlamaSupport) -> Bool {
 }
 
 /// The settings a launch uses today, with `context` filled in: the first thing the tuner measures.
-public func tuneBaseline(model: ModelConfig, support: LlamaSupport, hardware: TuneHardware, context: Int) -> TuneSettings {
+public func tuneBaseline(model: ModelConfig, support: LlamaSupport, hardware: TuneHardware, context: Int, cluster: Bool = false) -> TuneSettings {
     // What the launch really uses: the person's own layer count, else every layer on Apple silicon (`planLaunch`), else none.
     // 0 is never stored for a launch that used 999.
     let layers = model.gpuLayers > 0 ? model.gpuLayers : (hardware.appleSilicon && !support.gpuLayers.isEmpty ? 999 : 0)
-    return TuneSettings(threads: max(1, hardware.cores), context: context, gpuLayers: layers,
+    // On a cluster the person's own thread count stays: threads are not tried there, so nothing measured justifies another.
+    return TuneSettings(threads: cluster ? max(1, model.threads) : max(1, hardware.cores), context: context, gpuLayers: layers,
                  draft: tuneDraftUsable(model.draft, support: support) && CoreFS.exists(model.draft))
 }
 
@@ -375,23 +376,33 @@ public func tuneGuestMemoryProblem(_ read: Result<[TuneGuestSample], Error>, nam
     }
 }
 
+/// How far a guest's available memory may fall below what it had with the usual batch sizes before a pair is refused: the larger of
+/// 512 MiB and a tenth of the baseline. Free memory on a Mac moves by a few hundred MiB between two launches with nothing changed
+/// (inactive pages come and go), so a smaller margin would refuse pairs for noise; a larger pair's own buffers on a guest cost well
+/// under this, so a drop past it means the pair really is pushing the guest.
+public func tuneAvailableDropMargin(baseline: Int) -> Int { max(512 * 1024 * 1024, baseline / 10) }
+
 /// Why a batch pair cannot be used, or nil when it is safe and keeps writing speed within `maximumGenerationLoss` of the baseline.
-/// Order: it did not start; a guest's memory watchdog tripped; a guest fell under its safe lending margin; writing got slower.
+/// Memory is judged against the same guest with the usual batch sizes (`baselineGuests`), not against an absolute reserve: a guest
+/// that lends its default sits under the reserve with the usual sizes too, and that is no reason to refuse a larger pair. A pair is
+/// refused when it did not start, a guest's own emergency rule would fire (under 1 GiB available, or its worker over the lease by
+/// 512 MiB), a guest's worker is over its lease by 256 MiB, or a guest's available memory fell more than `tuneAvailableDropMargin`
+/// below its baseline; or when writing got slower. A guest with no baseline reading is judged by the absolute rules alone.
 public func tuneBatchRejection(speed: TuneSpeed?, failure: String?, guests: [TuneGuestSample], baseline: TuneSpeed,
-                               maximumGenerationLoss: Double = 0.10) -> String? {
+                               baselineGuests: [TuneGuestSample] = [], maximumGenerationLoss: Double = 0.10) -> String? {
     guard let speed else { return "Did not start: \(failure ?? "the model did not start.")" }
+    let mib = 1024 * 1024
     for guest in guests {
-        let reserve = SafeLendCalculator.calculate(totalBytes: guest.totalBytes, availableBytes: guest.availableBytes).reserveBytes
         let sample = (guest.availableBytes, guest.rpcServerRSS)
-        let health = GuestMemoryWatchdog(memory: { sample }, onEmergencyReclaim: {}).evaluate(reserveFloor: reserve, leasedBytes: guest.leasedBytes)
-        switch health {
-        case .normal: break
-        case .warning(let why), .critical(let why): return "Memory watchdog on \(guest.name): \(why)."
+        // The watchdog's critical cases only; its "below reserve" warning is what every 16 GB guest lending its default already shows.
+        if case .critical(let why) = GuestMemoryWatchdog(memory: { sample }, onEmergencyReclaim: {}).evaluate(reserveFloor: 0, leasedBytes: guest.leasedBytes) {
+            return "Memory watchdog on \(guest.name): \(why)."
         }
-    }
-    for guest in guests {
-        let reserve = SafeLendCalculator.calculate(totalBytes: guest.totalBytes, availableBytes: guest.availableBytes).reserveBytes
-        if guest.availableBytes < reserve { return "Left \(guest.name) under its safe memory margin." }
+        if guest.rpcServerRSS > guest.leasedBytes + 256 * mib { return "Memory watchdog on \(guest.name): RPC memory exceeds lease by 256 MiB." }
+        if let usual = baselineGuests.first(where: { $0.name == guest.name }),
+           guest.availableBytes < usual.availableBytes - tuneAvailableDropMargin(baseline: usual.availableBytes) {
+            return "Left \(guest.name) with much less free memory than the usual batch sizes did."
+        }
     }
     if baseline.generationTokensPerSecond > 0, speed.generationTokensPerSecond < baseline.generationTokensPerSecond * (1 - maximumGenerationLoss) {
         return "Writing speed dropped more than \(Int((maximumGenerationLoss * 100).rounded()))%."
@@ -638,7 +649,7 @@ public final class ModelTuner: @unchecked Sendable {
         for context in steps {
             try Task.checkCancellation()
             guard canLaunch(launches, deadline) else { break }
-            let settings = tuneBaseline(model: model, support: support, hardware: hardware, context: context)
+            let settings = tuneBaseline(model: model, support: support, hardware: hardware, context: context, cluster: cluster != nil)
             launches += 1
             report("Trying \(settings.threads) threads with \(tuneGrouped(context)) tokens of context\u{2026}")
             let attempt = try await run(model, settings, deadline: deadline, cluster: cluster, guests: guests, report: report)
@@ -765,7 +776,7 @@ public final class ModelTuner: @unchecked Sendable {
                                        generationTokensPerSecond: attempt.speed?.generationTokensPerSecond, note: problem))
                 break
             }
-            if let rejection = tuneBatchRejection(speed: attempt.speed, failure: attempt.failure, guests: attempt.guests, baseline: baseline,
+            if let rejection = tuneBatchRejection(speed: attempt.speed, failure: attempt.failure, guests: attempt.guests, baseline: baseline, baselineGuests: first.guests,
                                                   maximumGenerationLoss: options.maximumBatchGenerationLoss) {
                 tried.append(TuneTrial(label: label, promptTokensPerSecond: attempt.speed?.promptTokensPerSecond,
                                        generationTokensPerSecond: attempt.speed?.generationTokensPerSecond, note: rejection))

@@ -23,6 +23,8 @@ private final class PromptLog: @unchecked Sendable {
     func add(_ count: Int) { lock.lock(); _words.append(count); lock.unlock() }
 }
 
+private let droppedNote = "Left Guest with much less free memory than the usual batch sizes did."
+
 final class TuneBatchTests: XCTestCase {
     let machine = TuneHardware(cpu: "Test CPU", cores: 6, threads: 12, memoryTotal: 32 * GiB, memoryAvailable: 24 * GiB)
 
@@ -101,10 +103,16 @@ final class TuneBatchTests: XCTestCase {
         starved.availableBytes = 512 * MiB
         XCTAssertTrue(tuneBatchRejection(speed: faster, failure: nil, guests: [starved], baseline: baseline)?.contains("below 1 GiB") == true)
 
-        // Below the 5,632 MiB lending reserve of a 16 GiB guest, but not far enough for the watchdog.
+        // Below the 5,632 MiB lending reserve of a 16 GiB guest: with no baseline reading that is not a reason alone (a 16 GB guest lending
+        // its default is always there); against the usual batch sizes' reading, a big drop is.
         var tight = calmGuest
         tight.availableBytes = 5400 * MiB
-        XCTAssertEqual(tuneBatchRejection(speed: faster, failure: nil, guests: [tight], baseline: baseline), "Left Guest under its safe memory margin.")
+        XCTAssertNil(tuneBatchRejection(speed: faster, failure: nil, guests: [tight], baseline: baseline))
+        XCTAssertEqual(tuneBatchRejection(speed: faster, failure: nil, guests: [tight], baseline: baseline, baselineGuests: [calmGuest]), droppedNote)
+        // Worker memory 300 MiB over the lease: refused at the 256 MiB mark, before the watchdog's critical 512 MiB.
+        var over = calmGuest
+        over.rpcServerRSS = 6 * GiB + 300 * MiB
+        XCTAssertEqual(tuneBatchRejection(speed: faster, failure: nil, guests: [over], baseline: baseline), "Memory watchdog on Guest: RPC memory exceeds lease by 256 MiB.")
 
         XCTAssertEqual(tuneBatchRejection(speed: TuneSpeed(promptTokensPerSecond: 300, generationTokensPerSecond: 8.9), failure: nil, guests: [calmGuest], baseline: baseline),
                        "Writing speed dropped more than 10%.")
@@ -163,7 +171,7 @@ final class TuneBatchTests: XCTestCase {
         func note(_ label: String) -> String? { entry.tried.first { $0.label == label }?.note }
         XCTAssertEqual(note("batch 128/64"), "Did not start: Out of memory.")
         XCTAssertTrue(note("batch 256/128")?.hasPrefix("Memory watchdog on Guest:") == true)
-        XCTAssertEqual(note("batch 512/256"), "Left Guest under its safe memory margin.")
+        XCTAssertEqual(note("batch 512/256"), droppedNote)
         XCTAssertEqual(note("batch 1024/512"), "Writing speed dropped more than 10%.")
         XCTAssertNil(note("batch 2048/512"))
         XCTAssertEqual(entry.tried.first { $0.label == "usual batch sizes" }?.promptTokensPerSecond, 100)
@@ -195,5 +203,80 @@ final class TuneBatchTests: XCTestCase {
         XCTAssertNil(entry.settings?.batch)
         XCTAssertEqual(entry.launches, 1)
         XCTAssertFalse(entry.tried.contains { $0.label.contains("batch") })
+    }
+
+    // MARK: Judged against the same guest with the usual batch sizes
+
+    /// A 16 GiB guest lending its default 5 GiB: about 4.4 GiB available (below the 5,632 MiB reserve) and a 1.6 GiB worker, in every trial.
+    private let lender = TuneGuestSample(name: "Guest", totalBytes: 16 * GiB, availableBytes: 4506 * MiB, rpcServerRSS: 1638 * MiB, leasedBytes: 5 * GiB)
+
+    func testAGuestAlreadyUnderItsReserveWithTheUsualSizesDoesNotRejectEveryPair() async throws {
+        // The third live test: read/write tok/s by pair, the guest steady at 4.4 GiB available throughout.
+        let speeds: [String: (Double, Double)] = ["128/64": (294, 23.0), "256/128": (316, 23.0), "512/256": (347, 23.2), "1024/512": (349, 23.3), "2048/512": (348, 22.5)]
+        let sample = lender
+        let setup = try tuner(behave: { pair in
+            guard let pair, let s = speeds["\(pair.batch)/\(pair.ubatch)"] else { return (.init(prompt: 300, generation: 22.5), [sample]) }
+            return (.init(prompt: s.0, generation: s.1), [sample])
+        }, prompts: PromptLog())
+        defer { TunedBatches.shared.set(nil, for: setup.model.file) }
+        let entry = try await setup.tuner.optimize(setup.model, cluster: cluster)
+        // Each pair must read 3% faster than the best so far: 256/128 (316 vs 300) and 512/256 (347 vs 316) do; 1024/512 (349 vs 347) is
+        // inside 1%, so the smaller pair stays and holds less memory. 128/64 (294) was not faster than the usual sizes.
+        XCTAssertEqual(entry.settings?.launchBatch, LaunchBatch(batch: 512, ubatch: 256))
+        XCTAssertNil(entry.tried.first { $0.label == "batch 256/128" }?.note)
+        XCTAssertEqual(entry.tried.first { $0.label == "batch 128/64" }?.note, "Not faster.")
+        XCTAssertEqual(entry.tried.first { $0.label == "batch 1024/512" }?.note, "Not faster.")
+        XCTAssertFalse(entry.tried.contains { $0.note?.contains("Memory watchdog") == true })
+    }
+
+    func testAPairIsStillRefusedWhenItPushesAGuestUnderOneGiBOrPastItsLease() {
+        let baseline = TuneSpeed(promptTokensPerSecond: 300, generationTokensPerSecond: 22.5)
+        let faster = TuneSpeed(promptTokensPerSecond: 349, generationTokensPerSecond: 23.3)
+        func verdict(_ change: (inout TuneGuestSample) -> Void) -> String? {
+            var g = lender; change(&g)
+            return tuneBatchRejection(speed: faster, failure: nil, guests: [g], baseline: baseline, baselineGuests: [lender])
+        }
+        XCTAssertNil(verdict { _ in })
+        XCTAssertTrue(verdict { $0.availableBytes = 900 * MiB }?.contains("below 1 GiB") == true)
+        XCTAssertTrue(verdict { $0.rpcServerRSS = 5 * GiB + 600 * MiB }?.hasPrefix("Memory watchdog on Guest:") == true)
+        XCTAssertTrue(verdict { $0.rpcServerRSS = 5 * GiB + 300 * MiB }?.contains("256 MiB") == true)
+        // A drop past the margin is refused; one inside it (noise) is not.
+        XCTAssertEqual(tuneAvailableDropMargin(baseline: lender.availableBytes), 512 * MiB)
+        XCTAssertEqual(verdict { $0.availableBytes = lender.availableBytes - 600 * MiB }, droppedNote)
+        XCTAssertNil(verdict { $0.availableBytes = lender.availableBytes - 400 * MiB })
+        // On a big guest the margin is a tenth of what it had.
+        XCTAssertEqual(tuneAvailableDropMargin(baseline: 20 * GiB), 2 * GiB)
+        // A guest with no reading in the baseline is judged by the absolute rules only.
+        XCTAssertNil(tuneBatchRejection(speed: faster, failure: nil, guests: [lender], baseline: baseline, baselineGuests: [TuneGuestSample(name: "Other", totalBytes: 16 * GiB, availableBytes: 20 * GiB, rpcServerRSS: 0, leasedBytes: 0)]))
+    }
+
+    // MARK: The person's thread count on a cluster
+
+    func testAClusterKeepsThePersonsThreadsAndAMachineAloneUsesItsCores() {
+        var model = ModelConfig()
+        model.threads = 4
+        let support = supportOf(batchHelp)
+        XCTAssertEqual(tuneBaseline(model: model, support: support, hardware: machine, context: 65536, cluster: true).threads, 4)
+        XCTAssertEqual(tuneBaseline(model: model, support: support, hardware: machine, context: 65536).threads, 6)
+    }
+
+    func testTheClusterTunerStoresThePersonsThreads() async throws {
+        let setup = try tuner(behave: { _ in (.init(prompt: 100, generation: 10), [self.lender]) }, prompts: PromptLog())
+        defer { TunedBatches.shared.set(nil, for: setup.model.file) }
+        var model = setup.model
+        model.threads = 4
+        let entry = try await setup.tuner.optimize(model, cluster: cluster)
+        XCTAssertEqual(entry.settings?.threads, 4)
+    }
+
+    // MARK: The window's time budget on a cluster
+
+    func testTheProgressBudgetIsTheClusterOneOnAClusterRun() {
+        let state = TuneState()
+        XCTAssertTrue(state.begin(key: "k", name: "M", server: false, budget: TuneOptions().budgetSeconds))
+        XCTAssertEqual(state.json["budgetSeconds"]?.double, 180)
+        let options = TuneOptions()
+        state.setBudget(options.clusterBudgetSeconds + options.batchBudgetSeconds)
+        XCTAssertEqual(state.json["budgetSeconds"]?.double, 2100)
     }
 }
