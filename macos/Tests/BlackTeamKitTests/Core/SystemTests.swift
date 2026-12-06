@@ -13,15 +13,75 @@ final class SystemTests: XCTestCase {
         XCTAssertEqual(bare.cores, bare.threads); XCTAssertEqual(bare.sockets, 1); XCTAssertEqual(bare.name, "Unknown CPU")
     }
 
+    private let GiBytes = 1024 * 1024 * 1024
+    private let page = 16384
+
     func testAvailableMemoryAddsWhatTheSystemCanReuse() {
-        let page = 16384
-        let memory = SystemInfo.makeMemory(total: 16 * 1024 * 1024 * 1024, pageSize: page, freePages: 1000, inactivePages: 2000, purgeablePages: 300, speculativePages: 200, swapTotal: 4096, swapUsed: 1024)
+        // Purgeable pages (300) sit inside the inactive ones (2,000) here, so they add nothing: free + inactive + speculative.
+        let memory = SystemInfo.makeMemory(total: 16 * GiBytes, pageSize: page, freePages: 1000, inactivePages: 2000, purgeablePages: 300, speculativePages: 200, swapTotal: 4096, swapUsed: 1024)
         XCTAssertEqual(memory.free, 1000 * page)
-        XCTAssertEqual(memory.available, 3500 * page)
-        XCTAssertEqual(memory.used, 16 * 1024 * 1024 * 1024 - 3500 * page)
+        XCTAssertEqual(memory.available, 3200 * page)
+        XCTAssertEqual(memory.used, 16 * GiBytes - 3200 * page)
         XCTAssertEqual(memory.swapUsed, 1024)
         // Available can never exceed the installed memory.
         XCTAssertEqual(SystemInfo.makeMemory(total: 100, pageSize: 10, freePages: 50, inactivePages: 50, purgeablePages: 0, speculativePages: 0, swapTotal: 0, swapUsed: 0).available, 100)
+    }
+
+    func testCachedFilePagesAreCountedOnceAndOnlyBeyondWhatIsAlreadyInactive() {
+        func available(external: Int, purgeable: Int = 0, inactive: Int = 2000, speculative: Int = 200) -> Int {
+            SystemInfo.makeMemory(total: 16 * GiBytes, pageSize: page, freePages: 1000, inactivePages: inactive, purgeablePages: purgeable,
+                                  speculativePages: speculative, externalPages: external, swapTotal: 0, swapUsed: 0).available / page
+        }
+        // Cached files fewer than the inactive + speculative pages (2,200) are already counted there: nothing is added.
+        XCTAssertEqual(available(external: 1500), 3200)
+        XCTAssertEqual(available(external: 2200), 3200)
+        // 3,000 cached file pages: at least 800 of them are on neither list, so 800 are added, not 3,000.
+        XCTAssertEqual(available(external: 3000), 4000)
+        // A Mac with little inactive memory and a big file cache gets it all (the cache is the only place it can be).
+        XCTAssertEqual(available(external: 5000, inactive: 0, speculative: 0), 6000)
+        // Purgeable pages are pooled with the cached files, never added on top: 3,000 + 400 against 2,200 counted.
+        XCTAssertEqual(available(external: 3000, purgeable: 400), 4400)
+        XCTAssertEqual(available(external: 0, purgeable: 400), 3200)
+        // No reading of the cached pages (0) is what it was before, minus the purgeable double count.
+        XCTAssertEqual(available(external: 0), 3200)
+    }
+
+    func testCompressedMemoryIsNeverCounted() {
+        // The function has no input for compressed pages, and a Mac that is mostly compressed app memory reports little available.
+        let busy = SystemInfo.makeMemory(total: 16 * GiBytes, pageSize: page, freePages: 20_000, inactivePages: 10_000, purgeablePages: 0, speculativePages: 0,
+                                         externalPages: 5_000, swapTotal: 0, swapUsed: 0)
+        XCTAssertEqual(busy.available, 30_000 * page)
+        XCTAssertLessThan(busy.available, 16 * GiBytes / 4)
+    }
+
+    func testAvailableNeverExceedsTotalWithCachedFiles() {
+        let memory = SystemInfo.makeMemory(total: 100, pageSize: 10, freePages: 5, inactivePages: 1, purgeablePages: 0, speculativePages: 0, externalPages: 50, swapTotal: 0, swapUsed: 0)
+        XCTAssertEqual(memory.available, 100)
+    }
+
+    func testThisMacReportsAnAvailableFigureInsideItsTotal() {
+        let info = SystemInfo.memoryInfo()
+        XCTAssertGreaterThan(info.available, 0)
+        XCTAssertLessThanOrEqual(info.available, info.total)
+    }
+
+    func testAMappedFileCountsAsReusableForThatProcessOnly() throws {
+        // Map 64 MiB of a file, touch every page, and the process holds at least that much file-backed memory.
+        let path = NSTemporaryDirectory() + "black-team-map-" + UUID().uuidString
+        let length = 64 * 1024 * 1024
+        FileManager.default.createFile(atPath: path, contents: Data(count: length))
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        let fd = open(path, O_RDONLY)
+        XCTAssertGreaterThan(fd, -1)
+        defer { close(fd) }
+        let map = mmap(nil, length, PROT_READ, MAP_PRIVATE, fd, 0)
+        XCTAssertNotEqual(map, MAP_FAILED)
+        defer { munmap(map, length) }
+        let bytes = map!.assumingMemoryBound(to: UInt8.self)
+        var sum = 0
+        for offset in stride(from: 0, to: length, by: 4096) { sum &+= Int(bytes[offset]) }
+        XCTAssertEqual(sum, 0)
+        XCTAssertGreaterThanOrEqual(reusableMemory(Int(getpid())), length)
     }
 
     func testProcessArgumentsAreReadFromTheKernelBuffer() {
