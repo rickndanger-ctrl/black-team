@@ -356,6 +356,9 @@ public actor ModelRuntime {
     private let approvalStopTimeoutMs: Int
     /// Applies a stored optimization result (Runtime/Tune.swift) to a model file before it is started; nil starts the model as set up.
     private let tuning: (@Sendable (ModelConfig) -> ModelConfig)?
+    /// False for a test launch (the optimizer's): it takes a free port and a key of its own, never the managed client address,
+    /// which only the real launch may hold.
+    private let managedClientAddress: Bool
 
     private var state = RuntimeState.off
     private var error: String?
@@ -370,6 +373,8 @@ public actor ModelRuntime {
     private var pendingApproval: StopApproval?
     /// Set by Instant Cluster before a start; nil runs the model alone. `start()` reads it once, when it builds the launch plan.
     private var activeClusterPlan: ClusterLaunchPlan?
+    /// Told when the model process ends on its own (not through `stop`): Instant Cluster uses it to tell the person.
+    private var unexpectedExit: (@Sendable (String) -> Void)?
     private var generation = 0
     private var operationNumber = 0
     private var startTask: (number: Int, task: Task<String, Error>)?
@@ -384,8 +389,8 @@ public actor ModelRuntime {
                 startupTimeoutMs: Int = 120_000, pollIntervalMs: Int = 350, stopTimeoutMs: Int = 3000, killTimeoutMs: Int = 1000,
                 launchGuard: (@Sendable () throws -> Void)? = nil,
                 fallbackRuntime: @escaping @Sendable () -> String = { "" }, memoryGuard: MemoryGuard? = nil, approvalStopTimeoutMs: Int = 15_000,
-                tuning: (@Sendable (ModelConfig) -> ModelConfig)? = nil) {
-        self.launchGuard = launchGuard; self.tuning = tuning
+                tuning: (@Sendable (ModelConfig) -> ModelConfig)? = nil, managedClientAddress: Bool = true) {
+        self.launchGuard = launchGuard; self.tuning = tuning; self.managedClientAddress = managedClientAddress
         self.fallbackRuntime = fallbackRuntime; self.memoryGuard = memoryGuard; self.approvalStopTimeoutMs = approvalStopTimeoutMs
         self.configStore = configStore; self.spawn = spawn; self.fetch = fetch; self.reservePort = reservePort
         self.helpProbe = help; self.environment = environment; self.appleSilicon = appleSilicon; self.cores = cores
@@ -400,6 +405,12 @@ public actor ModelRuntime {
     /// itself reload a running model; the caller stops and starts the runtime to apply it.
     public func setClusterPlan(_ plan: ClusterLaunchPlan?) {
         activeClusterPlan = plan
+    }
+
+    /// Called with a plain sentence when the model process exits without being stopped by Black Team. Its port is closed by then,
+    /// so a connected harness is refused straight away instead of waiting on a server that is gone.
+    public func setUnexpectedExitHandler(_ handler: (@Sendable (String) -> Void)?) {
+        unexpectedExit = handler
     }
 
     public func status() -> RuntimeStatus {
@@ -559,10 +570,10 @@ public actor ModelRuntime {
             try launchGuard?()
             try checkMemory(for: model)
             let cluster = activeClusterPlan
-            let managedAddress = ProcessInfo.processInfo.environment["BLACK_TEAM_CLUSTER_PORT"] != nil
-                || ProcessInfo.processInfo.environment["BLACK_TEAM_CLUSTER_KEY_FILE"] != nil
+            let managedAddress = managedClientAddress && (ProcessInfo.processInfo.environment["BLACK_TEAM_CLUSTER_PORT"] != nil
+                || ProcessInfo.processInfo.environment["BLACK_TEAM_CLUSTER_KEY_FILE"] != nil)
             let architecture = (cluster != nil || managedAddress) ? ((try? describeModel(model.file).architecture) ?? "") : ""
-            let client = try clusterClientAccess(arch: architecture, plan: cluster)
+            let client = managedClientAddress ? try clusterClientAccess(arch: architecture, plan: cluster) : nil
             let chosenPort: Int
             if let client {
                 chosenPort = try await reserveLoopbackPort(preferredPort: client.port)
@@ -759,7 +770,10 @@ public actor ModelRuntime {
             port = nil
             key = nil
             busy = false
-            if !launch.stopped { state = .error; error = launch.error }
+            if !launch.stopped {
+                state = .error; error = launch.error
+                if let message = launch.error { unexpectedExit?(message) }
+            }
         }
     }
 

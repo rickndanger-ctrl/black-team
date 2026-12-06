@@ -355,8 +355,14 @@ final class FakeClusterRuntime: ClusterRuntimeControl, @unchecked Sendable {
     private var _stops: [Bool] = []
     var plans: [ClusterLaunchPlan?] { lock.lock(); defer { lock.unlock() }; return _plans }
     var stops: [Bool] { lock.lock(); defer { lock.unlock() }; return _stops }
+    private var _starts: [ClusterLaunchPlan?] = []
+    private var _handler: (@Sendable (String) -> Void)?
+    /// The plan in force at each start, so a test sees what the model would have been launched with.
+    var starts: [ClusterLaunchPlan?] { lock.lock(); defer { lock.unlock() }; return _starts }
+    var exitHandler: (@Sendable (String) -> Void)? { lock.lock(); defer { lock.unlock() }; return _handler }
+    func setUnexpectedExitHandler(_ handler: (@Sendable (String) -> Void)?) async { lock.lock(); _handler = handler; lock.unlock() }
     func setClusterPlan(_ plan: ClusterLaunchPlan?) async { lock.lock(); _plans.append(plan); lock.unlock() }
-    func start() async throws -> String { "http://127.0.0.1:1/v1" }
+    func start() async throws -> String { lock.lock(); _starts.append(_plans.last ?? nil); lock.unlock(); return "http://127.0.0.1:1/v1" }
     func stop(force: Bool) async throws { lock.lock(); _stops.append(force); lock.unlock() }
 }
 
@@ -447,6 +453,113 @@ final class ClusterCoordinatorTests: XCTestCase {
         XCTAssertNil(dismissed.disconnectedPeerNotice)
     }
 
+    // MARK: Drop -> notice -> fast failure -> reload on what is left
+
+    func testAPeerDropReplansOnTheRemainingDevicesSoStartServerUsesThemOnly() async throws {
+        let (coordinator, runtime) = try makeCoordinator(self)
+        let a = peer("a"), b = peer("b")
+        try await coordinator.confirmAndStartHostCluster(selectedPeers: [a, b], rpcTargets: ["127.0.0.1:1", "127.0.0.1:2"],
+                                                         contextSize: 4096, modelGiB: 2, hostSafeGiB: 10, commitmentAcknowledged: true)
+        await coordinator.handleHostPeerDisconnected(name: "Mini", nodeId: "a", reason: "gone")
+        // The model was stopped (its port is closed, so a connected harness is refused at once) and what starts next lists only "b".
+        XCTAssertEqual(runtime.stops, [true])
+        let snap = await coordinator.snapshot()
+        XCTAssertEqual(snap.activePlan?.rpcTargets, ["127.0.0.1:2"])
+        XCTAssertEqual(runtime.plans.last??.rpcTargets, ["127.0.0.1:2"])
+        XCTAssertEqual(snap.disconnectedPeerNotice, "Mini disconnected mid-session. Your conversation is saved.")
+        // Reload actually starts, on the remaining guest's own proxy, even though the plan was cleared by the drop.
+        try await coordinator.reloadOnRemainingDevices(contextSize: 4096, modelGiB: 2, hostSafeGiB: 10)
+        XCTAssertEqual(runtime.starts.count, 1)   // tests run without a live start, so this is the reload
+        XCTAssertEqual(runtime.starts.last??.rpcTargets, ["127.0.0.1:2"])
+        let after = await coordinator.snapshot()
+        XCTAssertNil(after.disconnectedPeerNotice)
+    }
+
+    func testTheLastGuestDroppingRunsAloneWhenTheModelFitsAndSaysSoWhenItDoesNot() async throws {
+        let (coordinator, runtime) = try makeCoordinator(self)
+        try await coordinator.confirmAndStartHostCluster(selectedPeers: [peer("a")], rpcTargets: ["127.0.0.1:1"],
+                                                         contextSize: 4096, modelGiB: 2, hostSafeGiB: 10, commitmentAcknowledged: true)
+        await coordinator.handleHostPeerDisconnected(name: "Mini", nodeId: "a", reason: "gone")
+        try await coordinator.reloadOnRemainingDevices(contextSize: 4096, modelGiB: 2, hostSafeGiB: 10)
+        XCTAssertEqual(runtime.starts.count, 1)
+        XCTAssertNil(runtime.starts.last!)         // alone: no --rpc plan
+        let alone = await coordinator.snapshot()
+        XCTAssertEqual(alone.role, .off)
+
+        // A model that only fits the cluster: the notice says so, and the reload is refused without starting anything.
+        let (big, bigRuntime) = try makeCoordinator(self)
+        try await big.confirmAndStartHostCluster(selectedPeers: [peer("a")], rpcTargets: ["127.0.0.1:1"],
+                                                 contextSize: 4096, modelGiB: 12, hostSafeGiB: 10, commitmentAcknowledged: true)
+        await big.handleHostPeerDisconnected(name: "Mini", nodeId: "a", reason: "gone")
+        let snap = await big.snapshot()
+        XCTAssertTrue(snap.disconnectedPeerNotice?.contains("needs the cluster") == true)
+        do { try await big.reloadOnRemainingDevices(contextSize: 4096, modelGiB: 12, hostSafeGiB: 10); XCTFail("expected a refusal") }
+        catch { XCTAssertTrue((error as? BlackTeamError)?.message.contains("needs the cluster") == true) }
+        XCTAssertEqual(bigRuntime.starts.count, 0)
+    }
+
+    func testAModelThatEndsOnItsOwnWhileClusteredIsToldAndReloadStartsItAgain() async throws {
+        let (coordinator, runtime) = try makeCoordinator(self)
+        try await coordinator.confirmAndStartHostCluster(selectedPeers: [peer("a")], rpcTargets: ["127.0.0.1:1"],
+                                                         contextSize: 4096, modelGiB: 2, hostSafeGiB: 10, commitmentAcknowledged: true)
+        let handler = try XCTUnwrap(runtime.exitHandler)
+        handler("The local model process exited (code 1).")
+        try await Task.sleep(nanoseconds: 100_000_000)
+        var snap = await coordinator.snapshot()
+        XCTAssertEqual(snap.modelStoppedNotice, "The local model process exited (code 1). The cluster is still connected.")
+        try await coordinator.reloadOnRemainingDevices(contextSize: 4096, modelGiB: 2, hostSafeGiB: 10)
+        snap = await coordinator.snapshot()
+        XCTAssertNil(snap.modelStoppedNotice)
+        XCTAssertEqual(runtime.starts.last??.rpcTargets, ["127.0.0.1:1"])
+        await coordinator.stopHostCluster()
+        XCTAssertNil(runtime.exitHandler)
+    }
+
+    func testUnclusterAndReloadChecksFitFirst() async throws {
+        let (fits, fitsRuntime) = try makeCoordinator(self)
+        try await fits.confirmAndStartHostCluster(selectedPeers: [peer("a")], rpcTargets: ["127.0.0.1:1"],
+                                                  contextSize: 4096, modelGiB: 2, hostSafeGiB: 10, commitmentAcknowledged: true)
+        let ok = await fits.unclusterAndReload()
+        XCTAssertEqual(ok, .reloaded)
+        XCTAssertEqual(fitsRuntime.starts.count, 1)
+        XCTAssertNil(fitsRuntime.starts.last!)
+
+        let (big, bigRuntime) = try makeCoordinator(self)
+        try await big.confirmAndStartHostCluster(selectedPeers: [peer("a")], rpcTargets: ["127.0.0.1:1"],
+                                                 contextSize: 4096, modelGiB: 12, hostSafeGiB: 10, commitmentAcknowledged: true)
+        let no = await big.unclusterAndReload()
+        XCTAssertEqual(no, .needsCluster)
+        XCTAssertTrue(no.message?.contains("This model needs the cluster") == true)
+        XCTAssertEqual(bigRuntime.starts.count, 0)            // no standalone reload was tried
+        let snap = await big.snapshot()
+        XCTAssertEqual(snap.role, .off)
+    }
+
+    // MARK: Fill fast machines first
+
+    func testFastFirstIsOnUnlessThePersonTurnedItOff() throws {
+        let suite = "bt-fastfirst-\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        XCTAssertTrue(ClusterFillPreference.fastFirst(defaults))          // new install
+        defaults.set(false, forKey: ClusterFillPreference.key)
+        XCTAssertFalse(ClusterFillPreference.fastFirst(defaults))         // an explicit choice stays
+        defaults.set(true, forKey: ClusterFillPreference.key)
+        XCTAssertTrue(ClusterFillPreference.fastFirst(defaults))
+    }
+
+    func testAGuestLeftOnZeroPercentIsNamedPlainly() throws {
+        let cpu = ClusterPeer(nodeId: "c", name: "Laptop", chip: "Linux x86-64 CPU", totalMB: 65536, safeLendMB: 40960, linkType: .ethernet,
+                              clusterId: "home", state: .ready, host: "192.168.1.3", tlsPort: 1)
+        let mac = peer("a")
+        let plan = try TensorSplitPlanner.plan(hostSafeGiB: 20, guests: [cpu, mac], rpcTargets: ["127.0.0.1:1", "127.0.0.1:2"], contextSize: 4096,
+                                               modelGiB: 3, fillOrder: .fastFirst)
+        XCTAssertEqual(plan.tensorSplit[0], 0)
+        XCTAssertEqual(plan.idleGuestIndices, [0])
+        XCTAssertEqual(plan.participatingGuestIndices, [1])
+        XCTAssertEqual(plan.idleGuestNotices(guests: [cpu, mac]), ["Laptop adds nothing right now: this model fits on the other machines, so its share is 0%."])
+    }
+
     func testDisconnectWhileNotHostingIsIgnored() async throws {
         let (coordinator, runtime) = try makeCoordinator(self)
         await coordinator.handleHostPeerDisconnected(name: "Mini", nodeId: "a", reason: "heartbeat timed out")
@@ -491,6 +604,47 @@ final class ClusterRuntimeWiringTests: XCTestCase {
         XCTAssertTrue(launch.arguments.contains("--rpc"))
         XCTAssertTrue(launch.arguments.contains("127.0.0.1:1111"))
         XCTAssertEqual(launch.environment["GGML_RPC_NO_RDMA"], "1")
+    }
+
+    func testAModelProcessThatDiesOnItsOwnIsReportedAndItsPortIsClosed() async throws {
+        let files = try RuntimeFixture(self)
+        try files.store.save(files.config)
+        let spawned = RuntimeBox<[Spawned]>([])
+        let key = RuntimeBox("")
+        let spawn: ProcessSpawner = { launch, onExit in
+            let keyFile = launch.arguments[launch.arguments.firstIndex(of: "--api-key-file")! + 1]
+            key.value = (try! String(contentsOfFile: keyFile, encoding: .utf8)).trimmingCharacters(in: .whitespacesAndNewlines)
+            let child = FakeChild(onExit: onExit)
+            spawned.update { $0.append(Spawned(launch: launch, child: child)) }
+            return child
+        }
+        let model = files.model
+        let fetch: HTTPFetch = { request in
+            let url = request.url!
+            if url.path == "/health" { return (Data(#"{"status":"ok"}"#.utf8), response(url)) }
+            if request.value(forHTTPHeaderField: "Authorization") != "Bearer \(key.value)" { return (Data("{}".utf8), response(url, 401)) }
+            return (Data(#"{"model_path":"\#(model)","total_slots":1}"#.utf8), response(url))
+        }
+        let runtime = ModelRuntime(configStore: files.store, spawn: spawn, fetch: fetch, reservePort: { 45912 },
+                                   help: { _ in "--port --rpc --tensor-split" }, appleSilicon: true, cores: { 4 },
+                                   startupTimeoutMs: 5000, pollIntervalMs: 1, stopTimeoutMs: 20, killTimeoutMs: 20)
+        addTeardownBlock { try? await runtime.dispose() }
+        let told = RuntimeBox<[String]>([])
+        await runtime.setUnexpectedExitHandler { message in told.update { $0.append(message) } }
+        _ = try await runtime.start()
+        let child = try XCTUnwrap(spawned.value.last?.child)
+        child.onExit(ProcessExit(signal: SIGKILL))
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(told.value.count, 1)
+        let status = await runtime.status()
+        XCTAssertNil(status.port)            // nothing is advertised any more: a harness is refused, it does not wait
+        XCTAssertEqual(status.state, .error)
+
+        // A stop we asked for is not reported as a surprise.
+        _ = try await runtime.start()
+        try await runtime.stop(force: true)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(told.value.count, 1)
     }
 
     func testBuildScriptDeclaresLocalNetworkUsageAndBonjourService() throws {

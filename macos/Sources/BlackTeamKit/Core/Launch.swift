@@ -68,6 +68,31 @@ public func suggestContext(trainingContext: Int? = nil, bytes: Int = 0, totalMem
     return max(512, min(cap, trained, 131072))
 }
 
+/// A prompt batch and micro-batch size pair, as `--batch-size` and `--ubatch-size` take them.
+public struct LaunchBatch: Codable, Equatable, Hashable, Sendable {
+    public var batch: Int
+    public var ubatch: Int
+    public init(batch: Int, ubatch: Int) { self.batch = batch; self.ubatch = ubatch }
+    /// A pair llama-server accepts: both positive, the micro-batch no larger than the batch.
+    public var usable: Bool { batch > 0 && ubatch > 0 && ubatch <= batch }
+    public var label: String { "\(batch)/\(ubatch)" }
+}
+
+/// Batch sizes measured for a model file on this computer, by file path. The tuner's stored result fills it in each time a
+/// model is about to start (see `tunedLaunch`), and a test launch of the tuner sets the pair it is trying. `planLaunch` reads it
+/// when it is not given a pair; with nothing here, today's defaults are used.
+public final class TunedBatches: @unchecked Sendable {
+    public static let shared = TunedBatches()
+    private let lock = NSLock()
+    private var byFile: [String: LaunchBatch] = [:]
+    public init() {}
+    public func batch(for file: String) -> LaunchBatch? { lock.lock(); defer { lock.unlock() }; return byFile[file] }
+    public func set(_ batch: LaunchBatch?, for file: String) {
+        lock.lock(); defer { lock.unlock() }
+        if let batch, batch.usable, !file.isEmpty { byFile[file] = batch } else { byFile[file] = nil }
+    }
+}
+
 public struct LaunchPlan: Equatable, Sendable {
     public var args: [String]
     public var features: [String]
@@ -78,9 +103,12 @@ public struct LaunchPlan: Equatable, Sendable {
 /// The llama-server command line for a model. `appleSilicon` is passed in (not detected) to keep
 /// this pure: the Metal build then puts every layer on the GPU unless the model sets a count.
 /// `modelArchitecture` comes from the GGUF header when this is a clustered launch.
+/// `batch` is a tuned batch pair; nil reads `TunedBatches.shared` for the model file, and with nothing there today's defaults apply.
 public func planLaunch(model: ModelConfig, port: Int, keyFile: String, cores: Int = 4, help: String = "",
-                       appleSilicon: Bool = false, cluster: ClusterLaunchPlan? = nil, modelArchitecture: String? = nil) -> LaunchPlan {
+                       appleSilicon: Bool = false, cluster: ClusterLaunchPlan? = nil, modelArchitecture: String? = nil,
+                       batch: LaunchBatch? = nil) -> LaunchPlan {
     let support = supportOf(help)
+    let tunedBatch = (batch ?? TunedBatches.shared.batch(for: model.file)).flatMap { $0.usable ? $0 : nil }
     let qwen4Cluster = modelArchitecture == "qwen4exp" && cluster?.rpcTargets.isEmpty == false
     if qwen4Cluster {
         let required = ["--port", "--api-key-file", "--alias", "--rpc", "--tensor-split", "--split-mode",
@@ -111,12 +139,16 @@ public func planLaunch(model: ModelConfig, port: Int, keyFile: String, cores: In
     if support.threadsBatch { args += ["--threads-batch", String(threads)] }
     if qwen4Cluster {
         // The known Qwen4 build can page embeddings from disk and avoid large prompt-cache allocations.
-        args += ["--load-mode", "mmap", "--lazy-mode", "on", "--batch-size", "128", "--ubatch-size", "64",
+        let sizes = tunedBatch ?? LaunchBatch(batch: 128, ubatch: 64)
+        args += ["--load-mode", "mmap", "--lazy-mode", "on", "--batch-size", String(sizes.batch), "--ubatch-size", String(sizes.ubatch),
                  "--cache-ram", "0", "--ctx-checkpoints", "0", "--no-warmup"]
         if hasFlag(help, "--reasoning-effort") { args += ["--reasoning-effort", "low"] }
     } else {
         // Smaller batches keep prompt processing memory down on a CPU; a GPU wants the defaults.
-        if cpuOnly && support.batch { args += ["--batch-size", "256", "--ubatch-size", "128"] }
+        // A measured pair replaces that, for any model, wherever the build takes the flags.
+        if support.batch, let tunedBatch {
+            args += ["--batch-size", String(tunedBatch.batch), "--ubatch-size", String(tunedBatch.ubatch)]
+        } else if cpuOnly && support.batch { args += ["--batch-size", "256", "--ubatch-size", "128"] }
         // The prompt cache otherwise claims 8 GiB of RAM beside the model.
         if support.cacheRam { args += ["--cache-ram", "1024"] }
     }

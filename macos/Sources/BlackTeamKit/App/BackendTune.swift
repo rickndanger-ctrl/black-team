@@ -9,6 +9,8 @@ final class TuneState: @unchecked Sendable {
     private let lock = NSLock()
     private var active = false
     private var key = "", name = "", server = false
+    /// True when Black Team started this run itself, the first time the model loaded here (Runtime/AutoTune.swift).
+    private var auto = false
     private var message = "", log: [String] = []
     private var started: Date?
     private var budget: Double = 0
@@ -16,15 +18,18 @@ final class TuneState: @unchecked Sendable {
     private var task: Task<Void, Never>?
 
     var running: Bool { lock.lock(); defer { lock.unlock() }; return active }
+    var automatic: Bool { lock.lock(); defer { lock.unlock() }; return active && auto }
 
     /// False when one is already running.
-    func begin(key: String, name: String, server: Bool, budget: Double) -> Bool {
+    func begin(key: String, name: String, server: Bool, budget: Double, auto: Bool = false) -> Bool {
         lock.lock(); defer { lock.unlock() }
         if active { return false }
-        active = true; self.key = key; self.name = name; self.server = server; self.budget = budget
+        active = true; self.key = key; self.name = name; self.server = server; self.budget = budget; self.auto = auto
         message = "Starting\u{2026}"; log = []; started = Date(); error = ""; done = false; stopped = false; summary = ""
         return true
     }
+    /// A cluster run takes longer than the one-Mac budget `begin` was given; the window shows this one.
+    func setBudget(_ seconds: Double) { lock.lock(); budget = seconds; lock.unlock() }
     func hold(_ task: Task<Void, Never>) { lock.lock(); self.task = task; lock.unlock() }
     func abandon() { lock.lock(); active = false; lock.unlock() }
     func report(_ text: String) {
@@ -46,7 +51,7 @@ final class TuneState: @unchecked Sendable {
     var json: JSONValue {
         lock.lock(); defer { lock.unlock() }
         let elapsed = started.map { Date().timeIntervalSince($0) } ?? 0
-        return ["running": .bool(active), "key": .string(key), "name": .string(name), "server": .bool(server), "message": .string(message),
+        return ["running": .bool(active), "key": .string(key), "name": .string(name), "server": .bool(server), "auto": .bool(auto), "message": .string(message),
                 "log": .array(log.map { .string($0) }), "elapsedSeconds": .number(active ? elapsed.rounded() : 0), "budgetSeconds": .number(budget),
                 "error": .string(error), "done": .bool(done), "stopped": .bool(stopped), "summary": .string(summary)]
     }
@@ -67,11 +72,24 @@ public enum OptimizeStart: Equatable, Sendable {
 
 extension Backend {
     func makeTuner() -> ModelTuner {
-        let trial = tuneTrial ?? { scratch, startupMs in ModelRuntime(configStore: scratch, fetch: LocalHTTP.fetch, startupTimeoutMs: startupMs) }
+        let trial = tuneTrial ?? { scratch, startupMs in ModelRuntime(configStore: scratch, fetch: LocalHTTP.fetch, startupTimeoutMs: startupMs, managedClientAddress: false) }
         let lock = engineLock
         return ModelTuner(main: runtime, configStore: configStore, store: tuning, trial: trial, fetch: fetch, environment: tuneEnvironment,
                           isBusy: { [weak self] in self?.isBusy ?? true },
                           preflight: { if let refusal = lock.refusalForLocalModel() { throw BlackTeamError(refusal) } })
+    }
+
+    /// Tells the optimizer how to find the Instant Cluster the model in use launches with (the app passes its `ClusterCoordinator`'s
+    /// `tuneCluster()`). While it returns a plan with guests, optimizing that model tunes cluster launches and their batch sizes,
+    /// reading the guests' memory with the reader it gives. Nil, or a nil answer: models are tuned to run alone.
+    public func setTuneCluster(_ source: (@Sendable () async -> TuneCluster?)?) { locked { tuneClusterSource = source } }
+
+    /// The cluster to tune `model` with: only the model in use launches with Instant Cluster's plan, and only a plan with guests.
+    func tuneCluster(for model: ModelConfig) async -> TuneCluster? {
+        guard model.source == "gguf", let source = locked({ tuneClusterSource }),
+              let active = try? configStore.read().model, keyOf(active) == keyOf(model) else { return nil }
+        guard let cluster = await source(), !cluster.plan.rpcTargets.isEmpty else { return nil }
+        return cluster
     }
 
     /// Starts optimizing a saved model in the background and returns at once; read `optimizeStatus()` for how it goes.
@@ -79,16 +97,22 @@ extension Backend {
     /// running); a model on a server somebody else runs is only measured; a cloud model throws. Returns `.skipped("busy")` while a
     /// response is being written, or another setup action or optimization is running.
     @discardableResult
-    public func optimize(key: String) async throws -> OptimizeStart {
+    public func optimize(key: String) async throws -> OptimizeStart { try await optimize(key: key, auto: false) }
+
+    /// `auto`: Black Team started this itself (Runtime/AutoTune.swift); the window shows it as a notice with a Skip.
+    func optimize(key: String, auto: Bool) async throws -> OptimizeStart {
         guard let model = savedModels.find(key) else { throw BlackTeamError("That model is not in your list.") }
         if model.source == "cloud" { throw BlackTeamError("A cloud model runs at its service, so there is nothing to optimize on \(Place.this).") }
         if model.source == "gguf" { _ = try validateModelFiles(model, cloud: cloudRules) }
         if locked({ closing }) { return .skipped("closing") }
         if isBusy { return .skipped("busy") }
         let server = model.source == "server"
-        guard tuneState.begin(key: key, name: model.name, server: server, budget: TuneOptions().budgetSeconds) else { return .skipped("busy") }
+        guard tuneState.begin(key: key, name: model.name, server: server, budget: TuneOptions().budgetSeconds, auto: auto) else { return .skipped("busy") }
         do { try claimSetup() } catch { tuneState.abandon(); return .skipped("busy") }
         let state = tuneState, tuner = makeTuner()
+        // Manual and automatic runs alike: a model in use on a cluster is tuned as a cluster launch.
+        let cluster = server ? nil : await tuneCluster(for: model)
+        if cluster != nil { let options = TuneOptions(); state.setBudget(options.clusterBudgetSeconds + options.batchBudgetSeconds) }
         let task = Task { [self] in
             defer { releaseSetup(); changed() }
             do {
@@ -96,15 +120,19 @@ extension Backend {
                 if server {
                     entry = try await tuner.measureServer(model, report: { state.report($0) })
                 } else {
-                    entry = try await tuner.optimize(model, report: { state.report($0) }, apply: { [self] entry in try applyTunedContext(entry, to: model) })
+                    entry = try await tuner.optimize(model, cluster: cluster?.plan, guests: cluster?.guests, report: { state.report($0) },
+                                                     apply: { [self] entry in try applyTunedContext(entry, to: model) })
                 }
                 state.finish(error: nil, summary: entry.summary(draftFile: model.draft))
+                autoTuneFinished(model, auto: auto, outcome: .done)
             } catch is CancellationError {
                 state.finish(error: nil, stopped: true)
+                autoTuneFinished(model, auto: auto, outcome: .stopped)
             } catch let skipped as TuneSkipped {
                 state.finish(error: "Not started: \(skipped.reason).")
             } catch {
                 state.finish(error: messageOf(error))
+                autoTuneFinished(model, auto: auto, outcome: .failed(messageOf(error)))
             }
         }
         state.hold(task)
@@ -140,6 +168,19 @@ extension Backend {
         try savedModels.replace(updated)
         if let active = try? configStore.read().model, keyOf(active) == entry.key {
             try configStore.save(["model": ["context": .number(Double(context))]])
+        }
+    }
+
+    /// Repairs what an older auto-tune did: a stored result that shrank a model's context below what a harness needs is removed (so the
+    /// model is tuned again), and the model's own context setting, which that run overwrote, is raised back. Run once when the app starts.
+    func repairShrunkenTuning() {
+        for entry in tuning.discardUnusable() {
+            guard let shrunk = entry.settings?.context, var model = savedModels.find(entry.key), model.context == shrunk else { continue }
+            model.context = tuneRepairedContext
+            try? savedModels.replace(model)
+            if let active = try? configStore.read().model, keyOf(active) == entry.key {
+                try? configStore.save(["model": ["context": .number(Double(tuneRepairedContext))]])
+            }
         }
     }
 

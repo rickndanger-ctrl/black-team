@@ -36,6 +36,8 @@ struct ChatNotices: View {
             .overlay(RoundedRectangle(cornerRadius: Theme.radius).inset(by: 0.5).stroke(theme.accent.opacity(0.35), lineWidth: 1))
             .padding(.bottom, 16)
         }
+        // Black Team tuning the model by itself the first time it loads here, with a Skip.
+        AutoTuneNotice(model: model)
     }
 }
 

@@ -107,7 +107,11 @@ public final class Backend: @unchecked Sendable {
     let starterInstall = VisionInstallState()
     /// The optimization in progress or last finished (App/BackendTune.swift), and what it measures and starts with. Replaced only by tests.
     let tuneState = TuneState()
+    /// Tuning a model by itself the first time it loads on this computer (Runtime/AutoTune.swift). Idle until `startAutoTune()`.
+    let autoTune = AutoTuneController()
     var tuneEnvironment = TuneEnvironment()
+    /// Where the optimizer learns the cluster the model in use launches with (App/BackendTune.swift). Guarded by `lock`.
+    var tuneClusterSource: (@Sendable () async -> TuneCluster?)?
     var tuneTrial: (@Sendable (ConfigStore, Int) -> BackendRuntime)?
     /// The "Set up your agents" run in progress and how far each step is (Desktop/DesktopSetup.swift). Idle until a run starts.
     let setupRun = SetupRunState()
@@ -172,7 +176,7 @@ public final class Backend: @unchecked Sendable {
             // A found model that is not running is started with the downloaded llama.cpp, or one found on this computer.
             madeInstaller.installedRuntime()?.executable ?? cache.get().runtime
         }, memoryGuard: MemoryGuard(), tuning: tunedLaunch(store: tuningStore))
-        tuneTrial = { scratch, startupMs in ModelRuntime(configStore: scratch, fetch: fetch, startupTimeoutMs: startupMs, launchGuard: localGuard) }
+        tuneTrial = { scratch, startupMs in ModelRuntime(configStore: scratch, fetch: fetch, startupTimeoutMs: startupMs, launchGuard: localGuard, managedClientAddress: false) }
         runtime = backendRuntime
         engine = try customEngine ?? Engine(stateDir: dataFolder, vault: memory, fetch: stream, graph: { cache.get().graph }, cloud: cloud, skills: SkillStore(dataFolder: dataFolder), approvals: routineApprovals)
         self.fetch = fetch
@@ -187,6 +191,7 @@ public final class Backend: @unchecked Sendable {
         self.home = home
         harness = HarnessRuntimeAdapter(backendRuntime)
         lastActivity = now()
+        repairShrunkenTuning()
         // The keeper's record of its upkeep, newest first, so memory housekeeping is visible.
         if let data = FileManager.default.contents(atPath: dataFolder + "/keeper.json"),
            let saved = try? JSONDecoder().decode([KeeperEntry].self, from: data) {

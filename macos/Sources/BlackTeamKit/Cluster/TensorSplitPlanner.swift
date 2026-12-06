@@ -7,6 +7,14 @@ public struct ClusterLaunchPlan: Codable, Equatable, Sendable {
     public init(rpcTargets: [String], tensorSplit: [Int], totalPoolGiB: Double, perNodeAllocatedGiB: [Double], warnings: [String] = []) {
         self.rpcTargets = rpcTargets; self.tensorSplit = tensorSplit; self.totalPoolGiB = totalPoolGiB; self.perNodeAllocatedGiB = perNodeAllocatedGiB; self.warnings = warnings
     }
+    /// Positions (in `rpcTargets` order) of the guests that hold part of the model. A guest on 0% adds nothing right now.
+    public var participatingGuestIndices: [Int] {
+        rpcTargets.indices.filter { $0 < tensorSplit.count && tensorSplit[$0] > 0 }
+    }
+    /// Positions of guests left on 0%.
+    public var idleGuestIndices: [Int] {
+        rpcTargets.indices.filter { !participatingGuestIndices.contains($0) }
+    }
 }
 public struct ClusterModelBudget: Sendable {
     public let weightsGiB: Double
@@ -26,6 +34,22 @@ public struct ClusterModelBudget: Sendable {
 /// `fastFirst` fills the host and the GPU guests first and gives CPU-only guests just what is left over, so a
 /// large CPU guest adds room without taking work from faster machines.
 public enum ClusterFillOrder: String, Codable, Sendable { case proportional, fastFirst }
+
+/// The host's saved choice of how to share the model out. "Fill fast machines first" is on unless the person turned it off.
+public enum ClusterFillPreference {
+    public static let key = "cluster.fillFastMachinesFirst"
+    /// Unset (a new install) is on; an explicit choice, true or false, is kept.
+    public static func fastFirst(_ defaults: UserDefaults = .standard) -> Bool {
+        defaults.object(forKey: key) == nil ? true : defaults.bool(forKey: key)
+    }
+}
+
+extension ClusterLaunchPlan {
+    /// One plain sentence per guest the plan leaves on 0%, in `guests` order, so nothing is lent silently.
+    public func idleGuestNotices(guests: [ClusterPeer]) -> [String] {
+        idleGuestIndices.compactMap { $0 < guests.count ? "\(guests[$0].name) adds nothing right now: this model fits on the other machines, so its share is 0%." : nil }
+    }
+}
 
 extension ClusterPeer {
     /// A guest that computes on its processor alone. The Linux guest advertises its chip as "Linux x86-64 CPU";

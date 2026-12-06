@@ -209,6 +209,8 @@ public final class AppModel: ObservableObject {
         let discovery = ClusterDiscovery()
         let coordinator = ClusterCoordinator(trustStore: trustStore, discovery: discovery, runtime: runtime, liveMode: true)
         cluster.attach(coordinator, discovery: discovery)
+        // Optimizing the model in use while hosting tunes the cluster launch, batch sizes included.
+        backend.setTuneCluster { await coordinator.tuneCluster() }
         loops.append(Task { [weak self] in await self?.cluster.startBrowsing() })
     }
 
@@ -229,6 +231,8 @@ public final class AppModel: ObservableObject {
     private func start() {
         let backend = self.backend
         backend.startInAppScheduler()
+        // The first time a model loads on this computer it is tuned for it, with a notice and a Skip (Runtime/AutoTune.swift).
+        backend.startAutoTune()
         refreshSchedules()
         // Phone access listens from launch if it was left on. A port that is taken is shown on the Servers page.
         loops.append(Task { [weak self] in
@@ -648,7 +652,15 @@ public final class AppModel: ObservableObject {
     }
 
     func open(harness: HarnessEntry) async {
-        if await action(success: "\(harness.name) opened with \(modelName).", { try await backend.launch(harness: harness.id) }) != nil {
+        // Each warm-up step (loading, reading the prompt, ready) shows in the notice while the launch runs. A step that arrives
+        // after the launch finished is dropped, so it never replaces the final "opened" or error line.
+        let progress: @Sendable (String) -> Void = { [weak self] text in
+            Task { @MainActor in
+                guard let self, self.busy else { return }
+                self.notice = text
+            }
+        }
+        if await action(success: "\(harness.name) opened with \(modelName).", { try await backend.launch(harness: harness.id, progress: progress) }) != nil {
             record("\(harness.name) opened with \(modelName)")
         }
     }

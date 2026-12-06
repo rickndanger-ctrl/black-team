@@ -490,6 +490,12 @@ struct ClusterLockBanner: View {
                 row(kind: .ok, text: String(format: "\u{25CF} LENDING %.1f GB  |  %.1f GB Free on This Mac  \u{00B7}  Do not close lid", cluster.snapshot.guestLendGiB, cluster.snapshot.guestFreeGiB),
                     action: "Stop Lending & Reclaim RAM") { Task { await cluster.stopLending() } }
             }
+            if let plan = cluster.snapshot.activePlan, cluster.snapshot.role == .host {
+                ForEach(plan.idleGuestNotices(guests: cluster.snapshot.activePeers), id: \.self) { text in row(kind: .notice, text: text, action: "") {} }
+            }
+            if let text = cluster.snapshot.modelStoppedNotice {
+                row(kind: .warn, text: text, action: "Reload on Remaining Devices") { Task { await cluster.reloadOnRemainingDevices(model: model.status?.config.model) } }
+            }
             if let text = cluster.snapshot.disconnectedPeerNotice {
                 row(kind: .warn, text: text, action: "Reload on Remaining Devices") { Task { await cluster.reloadOnRemainingDevices(model: model.status?.config.model) } }
             }
@@ -503,13 +509,13 @@ struct ClusterLockBanner: View {
                 }
             }
         }
-        .padding(.bottom, cluster.snapshot.role == .off && cluster.snapshot.disconnectedPeerNotice == nil && cluster.snapshot.returningPeerNotice == nil && !cluster.snapshot.localNetworkDenied ? 0 : 14)
+        .padding(.bottom, cluster.snapshot.role == .off && cluster.snapshot.disconnectedPeerNotice == nil && cluster.snapshot.modelStoppedNotice == nil && cluster.snapshot.returningPeerNotice == nil && !cluster.snapshot.localNetworkDenied ? 0 : 14)
     }
 
     private func row(kind: BTBanner.Kind, text: String, action: String, _ run: @escaping () -> Void) -> some View {
         HStack(spacing: 14) {
             Text(text).font(BTFont.mono(11)).tracking(0.2).foregroundStyle(theme.ink).frame(maxWidth: .infinity, alignment: .leading)
-            Button(action, action: run).buttonStyle(.btSecondary)
+            if !action.isEmpty { Button(action, action: run).buttonStyle(.btSecondary) }
         }
         .padding(.horizontal, 16).padding(.vertical, 12)
         .background(RoundedRectangle(cornerRadius: Theme.radius).fill(fill(kind)))

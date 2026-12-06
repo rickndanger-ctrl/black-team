@@ -35,6 +35,19 @@ export function OptimizeProgress({optimize, onCancel}) {
   </div>;
 }
 
+// The first time a model loads on this computer, Black Team tunes it by itself (status.optimize.auto). Shown where the model's
+// state is shown, with a Skip: the same stop as the Optimize button's. Black Team remembers the Skip until llama.cpp or the model file changes.
+export function AutoTuneNotice({optimize, onSkip}) {
+  if (!optimize?.running || !optimize.auto) return null;
+  const budget = optimize.budgetSeconds || 180, elapsed = Math.min(optimize.elapsedSeconds || 0, budget);
+  return <div className="optimize-progress" role="status" aria-live="polite">
+    <div><strong>Tuning {optimize.name} for this computer…</strong><span>{optimize.message}</span></div>
+    <progress max={budget} value={elapsed} aria-label="Time used"/>
+    <small>First load only: Black Team tries a few settings and keeps the fastest. The model restarts a few times; up to {Math.max(1, Math.round(budget / 60))} minutes.</small>
+    <button type="button" className="secondary" onClick={onSkip} title="Stop tuning and keep the usual settings. Black Team will not ask again until llama.cpp or the model file changes.">Skip</button>
+  </div>;
+}
+
 function OptimizeLine({model, optimize, disabled, onOptimize}) {
   const tuning = model.tuning;
   if (!tuning || tuning.state === 'cloud' || !onOptimize) return null;

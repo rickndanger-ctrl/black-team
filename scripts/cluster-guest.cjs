@@ -11,6 +11,7 @@ const {setTimeout: delay} = require('node:timers/promises');
 const {randomUUID} = require('node:crypto');
 const {privateIPv4, guestName, readTrust, serviceType, discoverHosts, pairGuest} = require('./cluster-guest-pair.cjs');
 const {createGuestTransport} = require('./cluster-guest-transport.cjs');
+const {readMemoryReport} = require('./cluster-guest-memory.cjs');
 const exec = promisify(execFile);
 const unit = 'black-team-cluster-guest.service';
 const defaultBudgetMiB = 4096;
@@ -236,7 +237,7 @@ async function runGuest() {
   const onSignal = () => stop(null);
   process.once('SIGTERM',onSignal); process.once('SIGINT',onSignal);
   try {
-    launch(worker,['--host','127.0.0.1','--port',String(port),'--device','CPU','--threads','4'],
+    const workerChild = launch(worker,['--host','127.0.0.1','--port',String(port),'--device','CPU','--threads','4'],
       {env:{...process.env,GGML_RPC_NO_RDMA:'1'}});
     let reachable = false;
     for (let i=0; !ended && i<40; i++) {
@@ -249,8 +250,10 @@ async function runGuest() {
       && x.address.startsWith('100.') && privateIPv4(x.address))?.address;
     if (tailnet && !overlayIP) throw new Error('The Tailscale connection used for enrollment is offline.');
     const bindHost = tailnet ? overlayIP : lan.address;
+    // The paired host may ask how much memory is free here and how large the worker is (authenticated, one short connection).
     transport = await createGuestTransport({bindHost, workerPort:port, hostNodeId:trust.hostId,
-      secret:Buffer.from(trust.secret,'base64')});
+      secret:Buffer.from(trust.secret,'base64'),
+      memoryReport:() => readMemoryReport({workerPid:workerChild.pid, leasedBytes:budgetMiB * 1048576})});
     const name = guestName();
     const txt = ['v=1','id='+trust.id,'name='+name,'chip=Linux x86-64 CPU','tot='+info.totalMiB,
       'lend='+budgetMiB,'link='+(lan.wifi?'wifi':'eth'),'cid='+trust.id,'st=ready','port='+transport.port];
